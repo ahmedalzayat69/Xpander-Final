@@ -34,10 +34,12 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -91,6 +93,14 @@ private val DiamondAccent = Color(0xFF5CF2FF)
 
 private enum class ThemeMode { AUTO, DAY, NIGHT }
 
+private enum class PickerTarget(val prefKey: String, val title: String) {
+    NONE("", "كل التطبيقات"),
+    MAPS("maps_pkg", "اختر برنامج الخرائط"),
+    PHONE("phone_pkg", "اختر برنامج مكالمات البلوتوث"),
+    MUSIC("music_pkg", "اختر مشغل الموسيقى"),
+    ANDROID_AUTO("android_auto_pkg", "اختر برنامج Android Auto")
+}
+
 data class AppInfo(
     val label: String,
     val packageName: String,
@@ -101,7 +111,7 @@ data class AppInfo(
 private fun rememberUiScale(): Float {
     val cfg = LocalConfiguration.current
     return remember(cfg.screenWidthDp, cfg.screenHeightDp) {
-        if (cfg.screenWidthDp >= 900 || cfg.screenHeightDp < 600) 1.35f else 1.0f
+        if (cfg.screenWidthDp >= 900 || cfg.screenHeightDp < 600) 1.75f else 1.35f
     }
 }
 
@@ -128,7 +138,7 @@ class MainActivity : ComponentActivity() {
     private var speedManager: LocationSpeedManager? = null
 
     private val trackTitle = mutableStateOf("Music / Media")
-    private val trackArtist = mutableStateOf("Tap to open player")
+    private val trackArtist = mutableStateOf("Tap to open • Hold to bind")
     private val isPlayingMusic = mutableStateOf(false)
     private val trackDurationMs = mutableLongStateOf(240_000L)
     private val trackPositionMs = mutableLongStateOf(0L)
@@ -137,6 +147,7 @@ class MainActivity : ComponentActivity() {
     private val isMuted = mutableStateOf(false)
     private val wifiEnabled = mutableStateOf(false)
     private val bluetoothEnabled = mutableStateOf(false)
+    private val systemNightSignal = mutableStateOf(false)
 
     private val mediaReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -166,11 +177,17 @@ class MainActivity : ComponentActivity() {
         refreshConnectivityState()
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        refreshHeadlightsNightState()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         syncVolumeFromSystem()
         refreshConnectivityState()
+        refreshHeadlightsNightState()
 
         oilTracker = OilTracker(this)
         refreshOilStats()
@@ -196,11 +213,16 @@ class MainActivity : ComponentActivity() {
             val prefs = getSharedPreferences("settings", Context.MODE_PRIVATE)
             var showSplash by remember { mutableStateOf(true) }
             var speedLimit by remember { mutableIntStateOf(prefs.getInt("speed_limit", 120)) }
-            var androidAutoPkg by remember { mutableStateOf(prefs.getString("android_auto_pkg", "") ?: "") }
+
+            var mapsPkg by remember { mutableStateOf(prefs.getString(PickerTarget.MAPS.prefKey, "") ?: "") }
+            var phonePkg by remember { mutableStateOf(prefs.getString(PickerTarget.PHONE.prefKey, "") ?: "") }
+            var musicPkg by remember { mutableStateOf(prefs.getString(PickerTarget.MUSIC.prefKey, "") ?: "") }
+            var androidAutoPkg by remember { mutableStateOf(prefs.getString(PickerTarget.ANDROID_AUTO.prefKey, "") ?: "") }
+
             var showSettingsDialog by remember { mutableStateOf(false) }
             var showAppsDialog by remember { mutableStateOf(false) }
             var showVolumeDialog by remember { mutableStateOf(false) }
-            var pickModeForAndroidAuto by remember { mutableStateOf(false) }
+            var pickerTarget by remember { mutableStateOf(PickerTarget.NONE) }
 
             var themeMode by remember {
                 mutableStateOf(
@@ -212,10 +234,8 @@ class MainActivity : ComponentActivity() {
                 )
             }
 
-            val configuration = LocalConfiguration.current
-            val systemNightMode = (configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
             val lightsOn = when (themeMode) {
-                ThemeMode.AUTO -> systemNightMode
+                ThemeMode.AUTO -> systemNightSignal.value
                 ThemeMode.DAY -> false
                 ThemeMode.NIGHT -> true
             }
@@ -223,7 +243,8 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(Unit) {
                 while (true) {
                     refreshConnectivityState()
-                    delay(3500)
+                    refreshHeadlightsNightState()
+                    delay(2000)
                 }
             }
 
@@ -242,6 +263,17 @@ class MainActivity : ComponentActivity() {
                     playBmwGong()
                 }
                 wasOverspeed = isOverspeed
+            }
+
+            fun openOrBind(target: PickerTarget, savedPkg: String, fallback: () -> Unit) {
+                if (savedPkg.isNotBlank()) {
+                    if (!launchAppSafely(this@MainActivity, savedPkg)) {
+                        pickerTarget = target
+                        showAppsDialog = true
+                    }
+                } else {
+                    fallback()
+                }
             }
 
             AnimatedContent(
@@ -308,26 +340,52 @@ class MainActivity : ComponentActivity() {
                         },
                         onOpenSettings = { showSettingsDialog = true },
                         onOpenApps = {
-                            pickModeForAndroidAuto = false
+                            pickerTarget = PickerTarget.NONE
                             showAppsDialog = true
                         },
-                        onOpenMusicPicker = {
-                            pickModeForAndroidAuto = false
+                        onOpenMaps = {
+                            openOrBind(PickerTarget.MAPS, mapsPkg) {
+                                if (!openMapsApp(this@MainActivity)) {
+                                    pickerTarget = PickerTarget.MAPS
+                                    showAppsDialog = true
+                                }
+                            }
+                        },
+                        onBindMaps = {
+                            pickerTarget = PickerTarget.MAPS
+                            showAppsDialog = true
+                        },
+                        onOpenPhone = {
+                            openOrBind(PickerTarget.PHONE, phonePkg) {
+                                pickerTarget = PickerTarget.PHONE
+                                showAppsDialog = true
+                            }
+                        },
+                        onBindPhone = {
+                            pickerTarget = PickerTarget.PHONE
+                            showAppsDialog = true
+                        },
+                        onOpenMusic = {
+                            openOrBind(PickerTarget.MUSIC, musicPkg) {
+                                openMusicApp(this@MainActivity) {
+                                    pickerTarget = PickerTarget.MUSIC
+                                    showAppsDialog = true
+                                }
+                            }
+                        },
+                        onBindMusic = {
+                            pickerTarget = PickerTarget.MUSIC
                             showAppsDialog = true
                         },
                         onOpenAndroidAuto = {
-                            if (androidAutoPkg.isNotBlank()) {
-                                val launch = packageManager.getLaunchIntentForPackage(androidAutoPkg)
-                                if (launch != null) {
-                                    startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                                } else {
-                                    pickModeForAndroidAuto = true
-                                    showAppsDialog = true
-                                }
-                            } else {
-                                pickModeForAndroidAuto = true
+                            openOrBind(PickerTarget.ANDROID_AUTO, androidAutoPkg) {
+                                pickerTarget = PickerTarget.ANDROID_AUTO
                                 showAppsDialog = true
                             }
+                        },
+                        onBindAndroidAuto = {
+                            pickerTarget = PickerTarget.ANDROID_AUTO
+                            showAppsDialog = true
                         }
                     )
                 }
@@ -347,12 +405,27 @@ class MainActivity : ComponentActivity() {
             if (showAppsDialog) {
                 AppsDrawerDialog(
                     isDark = lightsOn,
-                    title = if (pickModeForAndroidAuto) "اختر برنامج Android Auto" else "كل التطبيقات",
+                    title = pickerTarget.title,
                     onDismiss = { showAppsDialog = false },
                     onAppSelected = { app ->
-                        if (pickModeForAndroidAuto) {
-                            androidAutoPkg = app.packageName
-                            prefs.edit().putString("android_auto_pkg", app.packageName).apply()
+                        when (pickerTarget) {
+                            PickerTarget.MAPS -> {
+                                mapsPkg = app.packageName
+                                prefs.edit().putString(PickerTarget.MAPS.prefKey, app.packageName).apply()
+                            }
+                            PickerTarget.PHONE -> {
+                                phonePkg = app.packageName
+                                prefs.edit().putString(PickerTarget.PHONE.prefKey, app.packageName).apply()
+                            }
+                            PickerTarget.MUSIC -> {
+                                musicPkg = app.packageName
+                                prefs.edit().putString(PickerTarget.MUSIC.prefKey, app.packageName).apply()
+                            }
+                            PickerTarget.ANDROID_AUTO -> {
+                                androidAutoPkg = app.packageName
+                                prefs.edit().putString(PickerTarget.ANDROID_AUTO.prefKey, app.packageName).apply()
+                            }
+                            PickerTarget.NONE -> Unit
                         }
                         showAppsDialog = false
                         launchAppSafely(this@MainActivity, app.packageName)
@@ -366,9 +439,9 @@ class MainActivity : ComponentActivity() {
                     currentOdometer = currentOdometerKm.doubleValue.toInt(),
                     currentIntervalKm = oilTracker.oilIntervalKm.toInt(),
                     currentMonths = oilTracker.targetMonths,
-                    onChangeAndroidAutoApp = {
+                    onBindTarget = { target ->
                         showSettingsDialog = false
-                        pickModeForAndroidAuto = true
+                        pickerTarget = target
                         showAppsDialog = true
                     },
                     onOpenDefaultLauncherSettings = {
@@ -395,6 +468,17 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun refreshHeadlightsNightState() {
+        val uiNight = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        val lowBrightness = try {
+            val b = Settings.System.getInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS, 200)
+            b < 85
+        } catch (_: Exception) {
+            false
+        }
+        systemNightSignal.value = uiNight || lowBrightness
+    }
+
     private fun refreshConnectivityState() {
         try {
             val wifiManager = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
@@ -419,12 +503,20 @@ class MainActivity : ComponentActivity() {
 
     private fun setVolumeDelta(delta: Float) {
         val dir = if (delta >= 0f) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER
+        val key = if (delta >= 0f) KeyEvent.KEYCODE_VOLUME_UP else KeyEvent.KEYCODE_VOLUME_DOWN
+
         val before = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
         audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, dir, AudioManager.FLAG_SHOW_UI)
         val after = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+
         if (before == after) {
             audioManager.adjustStreamVolume(AudioManager.STREAM_SYSTEM, dir, AudioManager.FLAG_SHOW_UI)
         }
+        try {
+            audioManager.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, key))
+            audioManager.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, key))
+        } catch (_: Exception) { }
+
         syncVolumeFromSystem()
     }
 
@@ -609,8 +701,8 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private fun launchAppSafely(context: Context, packageName: String) {
-    try {
+private fun launchAppSafely(context: Context, packageName: String): Boolean {
+    return try {
         val pm = context.packageManager
         val intent = pm.getLaunchIntentForPackage(packageName)
             ?: Intent(Intent.ACTION_MAIN).apply {
@@ -619,7 +711,10 @@ private fun launchAppSafely(context: Context, packageName: String) {
             }
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         context.startActivity(intent)
-    } catch (_: Exception) { }
+        true
+    } catch (_: Exception) {
+        false
+    }
 }
 
 private fun openWifiSettings(context: Context) {
@@ -655,23 +750,19 @@ private fun sendMediaKey(context: Context, keyCode: Int) {
     } catch (_: Exception) { }
 }
 
-private fun openMapsApp(context: Context) {
-    try {
+private fun openMapsApp(context: Context): Boolean {
+    return try {
         val gm = context.packageManager.getLaunchIntentForPackage("com.google.android.apps.maps")
         if (gm != null) {
             context.startActivity(gm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            return
+            return true
         }
         val mapIntent = Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         context.startActivity(mapIntent)
-    } catch (_: Exception) { }
-}
-
-private fun openBluetoothPhone(context: Context) {
-    try {
-        val dialIntent = Intent(Intent.ACTION_DIAL).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        context.startActivity(dialIntent)
-    } catch (_: Exception) { }
+        true
+    } catch (_: Exception) {
+        false
+    }
 }
 
 private fun openMusicApp(context: Context, onFallbackDrawer: () -> Unit) {
@@ -683,11 +774,7 @@ private fun openMusicApp(context: Context, onFallbackDrawer: () -> Unit) {
         "com.android.music"
     )
     for (pkg in candidates) {
-        val intent = pm.getLaunchIntentForPackage(pkg)
-        if (intent != null) {
-            context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            return
-        }
+        if (launchAppSafely(context, pkg)) return
     }
     try {
         val intent = Intent(Intent.ACTION_MAIN).apply {
@@ -797,12 +884,12 @@ fun VolumeControlDialog(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text("مستوى الصوت (TM2313)", color = Color.White, fontSize = 18.sp.s(s), fontWeight = FontWeight.Bold)
-                IconButton(onClick = onToggleMute, modifier = Modifier.size(48.dp.s(s))) {
+                IconButton(onClick = onToggleMute, modifier = Modifier.size(58.dp.s(s))) {
                     Icon(
                         if (isMuted) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
                         contentDescription = "Mute",
                         tint = DiamondAccent,
-                        modifier = Modifier.size(30.dp.s(s))
+                        modifier = Modifier.size(34.dp.s(s))
                     )
                 }
             }
@@ -856,7 +943,7 @@ fun AppsDrawerDialog(
             for (info in list) {
                 val pkg = info.activityInfo.packageName
                 if (resolvedMap.containsKey(pkg)) continue
-                val bmp = try { info.loadIcon(pm).toBitmap(width = 112, height = 112).asImageBitmap() } catch (_: Exception) { null }
+                val bmp = try { info.loadIcon(pm).toBitmap(width = 128, height = 128).asImageBitmap() } catch (_: Exception) { null }
                 resolvedMap[pkg] = AppInfo(info.loadLabel(pm).toString(), pkg, bmp)
             }
         }
@@ -869,7 +956,7 @@ fun AppsDrawerDialog(
                 val label = pm.getApplicationLabel(appInfo).toString()
                 val bmp = try {
                     (launch?.let { pm.resolveActivity(it, 0)?.loadIcon(pm) } ?: appInfo.loadIcon(pm))
-                        .toBitmap(width = 112, height = 112).asImageBitmap()
+                        .toBitmap(width = 128, height = 128).asImageBitmap()
                 } catch (_: Exception) { null }
                 resolvedMap[pkg] = AppInfo(label, pkg, bmp)
             }
@@ -884,8 +971,8 @@ fun AppsDrawerDialog(
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Column(
             modifier = Modifier
-                .fillMaxWidth(0.92f)
-                .fillMaxHeight(0.86f)
+                .fillMaxWidth(0.94f)
+                .fillMaxHeight(0.88f)
                 .clip(RoundedCornerShape(22.dp))
                 .background(bg)
                 .border(1.dp, Color(0x555CF2FF), RoundedCornerShape(22.dp))
@@ -897,15 +984,15 @@ fun AppsDrawerDialog(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text("$title (${apps.size})", color = textColor, fontSize = 20.sp.s(s), fontWeight = FontWeight.Bold)
-                IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp.s(s))) {
-                    Icon(Icons.Default.Close, contentDescription = "Close", tint = textColor, modifier = Modifier.size(28.dp.s(s)))
+                IconButton(onClick = onDismiss, modifier = Modifier.size(58.dp.s(s))) {
+                    Icon(Icons.Default.Close, contentDescription = "Close", tint = textColor, modifier = Modifier.size(34.dp.s(s)))
                 }
             }
             Spacer(modifier = Modifier.height(10.dp))
             LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = 104.dp.s(s)),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                columns = GridCells.Adaptive(minSize = 132.dp.s(s)),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
                 modifier = Modifier.weight(1f)
             ) {
                 items(apps, key = { it.packageName }) { app ->
@@ -917,15 +1004,15 @@ fun AppsDrawerDialog(
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         if (app.iconBitmap != null) {
-                            Image(bitmap = app.iconBitmap, contentDescription = app.label, modifier = Modifier.size(58.dp.s(s)))
+                            Image(bitmap = app.iconBitmap, contentDescription = app.label, modifier = Modifier.size(76.dp.s(s)))
                         } else {
-                            Icon(Icons.Default.Apps, contentDescription = null, tint = textColor, modifier = Modifier.size(58.dp.s(s)))
+                            Icon(Icons.Default.Apps, contentDescription = null, tint = textColor, modifier = Modifier.size(76.dp.s(s)))
                         }
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
                             text = app.label,
                             color = textColor,
-                            fontSize = 13.sp.s(s),
+                            fontSize = 15.sp.s(s),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             textAlign = TextAlign.Center
@@ -969,11 +1056,11 @@ fun LiveMapPreviewCard(
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Box(
                     modifier = Modifier
-                        .size(38.dp.s(s))
+                        .size(40.dp.s(s))
                         .background(accentColor.copy(alpha = 0.22f), RoundedCornerShape(10.dp)),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(Icons.Default.Navigation, contentDescription = null, tint = accentColor, modifier = Modifier.size(22.dp.s(s)))
+                    Icon(Icons.Default.Navigation, contentDescription = null, tint = accentColor, modifier = Modifier.size(24.dp.s(s)))
                 }
                 Column {
                     Text("Google Maps", color = primaryText, fontSize = 15.sp.s(s), fontWeight = FontWeight.Bold)
@@ -1130,6 +1217,7 @@ fun WelcomeSplashScreen(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun XpanderPremiumDashboard(
     speed: Int,
@@ -1161,10 +1249,15 @@ fun XpanderPremiumDashboard(
     onCycleThemeMode: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenApps: () -> Unit,
-    onOpenMusicPicker: () -> Unit,
-    onOpenAndroidAuto: () -> Unit
+    onOpenMaps: () -> Unit,
+    onBindMaps: () -> Unit,
+    onOpenPhone: () -> Unit,
+    onBindPhone: () -> Unit,
+    onOpenMusic: () -> Unit,
+    onBindMusic: () -> Unit,
+    onOpenAndroidAuto: () -> Unit,
+    onBindAndroidAuto: () -> Unit
 ) {
-    val context = LocalContext.current
     val s = rememberUiScale()
     var currentTime by remember { mutableStateOf("08:00 PM") }
     var currentDate by remember { mutableStateOf("SAT, 26 DEC") }
@@ -1189,6 +1282,7 @@ fun XpanderPremiumDashboard(
         }
     }
 
+    val context = LocalContext.current
     val drawableName = when {
         speed == 0 && lightsOn -> "xpander_parked_on"
         speed == 0 -> "xpander_parked_off"
@@ -1227,7 +1321,6 @@ fun XpanderPremiumDashboard(
             modifier = Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            // Top bar
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1244,14 +1337,14 @@ fun XpanderPremiumDashboard(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Icon(Icons.Default.GraphicEq, contentDescription = null, tint = accentColor, modifier = Modifier.size(22.dp.s(s)))
+                        Icon(Icons.Default.GraphicEq, contentDescription = null, tint = accentColor, modifier = Modifier.size(24.dp.s(s)))
                         Text("دعاء السفر", color = primaryText, fontSize = 14.sp.s(s), fontWeight = FontWeight.Bold)
                     }
-                    IconButton(onClick = onOpenWifiSettings, modifier = Modifier.size(48.dp.s(s))) {
-                        Icon(Icons.Default.Wifi, contentDescription = "Wi-Fi", tint = if (wifiEnabled) DiamondAccent else iconMuted, modifier = Modifier.size(28.dp.s(s)))
+                    IconButton(onClick = onOpenWifiSettings, modifier = Modifier.size(58.dp.s(s))) {
+                        Icon(Icons.Default.Wifi, contentDescription = "Wi-Fi", tint = if (wifiEnabled) DiamondAccent else iconMuted, modifier = Modifier.size(34.dp.s(s)))
                     }
-                    IconButton(onClick = onOpenBluetoothSettings, modifier = Modifier.size(48.dp.s(s))) {
-                        Icon(Icons.Default.Bluetooth, contentDescription = "Bluetooth", tint = if (bluetoothEnabled) DiamondAccent else iconMuted, modifier = Modifier.size(28.dp.s(s)))
+                    IconButton(onClick = onOpenBluetoothSettings, modifier = Modifier.size(58.dp.s(s))) {
+                        Icon(Icons.Default.Bluetooth, contentDescription = "Bluetooth", tint = if (bluetoothEnabled) DiamondAccent else iconMuted, modifier = Modifier.size(34.dp.s(s)))
                     }
                 }
 
@@ -1269,18 +1362,17 @@ fun XpanderPremiumDashboard(
 
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("XPANDER", color = primaryText, fontSize = 16.sp.s(s), fontWeight = FontWeight.ExtraBold, letterSpacing = 2.sp)
-                    IconButton(onClick = onSpeakerClick, modifier = Modifier.size(48.dp.s(s))) {
+                    IconButton(onClick = onSpeakerClick, modifier = Modifier.size(58.dp.s(s))) {
                         Icon(
                             if (isMuted) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
                             contentDescription = "Speaker",
                             tint = if (isMuted) Color(0xFFFF3B30) else DiamondAccent,
-                            modifier = Modifier.size(28.dp.s(s))
+                            modifier = Modifier.size(34.dp.s(s))
                         )
                     }
                 }
             }
 
-            // Middle content
             Row(
                 modifier = Modifier.weight(1f).fillMaxWidth().padding(vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -1293,7 +1385,7 @@ fun XpanderPremiumDashboard(
                         glassBg = glassBg,
                         glassBorder = glassBorder,
                         odometerKm = odometerKm,
-                        onOpenFullMaps = { openMapsApp(context) },
+                        onOpenFullMaps = onOpenMaps,
                         modifier = Modifier.weight(1.12f)
                     )
 
@@ -1304,16 +1396,19 @@ fun XpanderPremiumDashboard(
                             .clip(RoundedCornerShape(18.dp))
                             .background(glassBg)
                             .border(1.dp, glassBorder, RoundedCornerShape(18.dp))
-                            .clickable { openMusicApp(context, onOpenMusicPicker) }
+                            .combinedClickable(
+                                onClick = onOpenMusic,
+                                onLongClick = onBindMusic
+                            )
                             .padding(12.dp.s(s)),
                         verticalArrangement = Arrangement.SpaceBetween
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             Box(
-                                modifier = Modifier.size(42.dp.s(s)).background(accentColor.copy(alpha = 0.22f), RoundedCornerShape(10.dp)),
+                                modifier = Modifier.size(44.dp.s(s)).background(accentColor.copy(alpha = 0.22f), RoundedCornerShape(10.dp)),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Icon(Icons.Default.MusicNote, contentDescription = null, tint = accentColor, modifier = Modifier.size(24.dp.s(s)))
+                                Icon(Icons.Default.MusicNote, contentDescription = null, tint = accentColor, modifier = Modifier.size(26.dp.s(s)))
                             }
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(trackTitle, color = primaryText, fontSize = 15.sp.s(s), fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -1331,22 +1426,22 @@ fun XpanderPremiumDashboard(
                         )
 
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-                            IconButton(onClick = onPrevTrack, modifier = Modifier.size(50.dp.s(s))) {
-                                Icon(Icons.Default.SkipPrevious, contentDescription = "Previous", tint = primaryText, modifier = Modifier.size(30.dp.s(s)))
+                            IconButton(onClick = onPrevTrack, modifier = Modifier.size(56.dp.s(s))) {
+                                Icon(Icons.Default.SkipPrevious, contentDescription = "Previous", tint = primaryText, modifier = Modifier.size(34.dp.s(s)))
                             }
                             Box(
-                                modifier = Modifier.size(50.dp.s(s)).clip(CircleShape).background(accentColor).clickable { onTogglePlayPause() },
+                                modifier = Modifier.size(56.dp.s(s)).clip(CircleShape).background(accentColor).clickable { onTogglePlayPause() },
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
                                     if (isPlayingMusic) Icons.Default.Pause else Icons.Default.PlayArrow,
                                     contentDescription = "Play/Pause",
                                     tint = Color.Black,
-                                    modifier = Modifier.size(30.dp.s(s))
+                                    modifier = Modifier.size(34.dp.s(s))
                                 )
                             }
-                            IconButton(onClick = onNextTrack, modifier = Modifier.size(50.dp.s(s))) {
-                                Icon(Icons.Default.SkipNext, contentDescription = "Next", tint = primaryText, modifier = Modifier.size(30.dp.s(s)))
+                            IconButton(onClick = onNextTrack, modifier = Modifier.size(56.dp.s(s))) {
+                                Icon(Icons.Default.SkipNext, contentDescription = "Next", tint = primaryText, modifier = Modifier.size(34.dp.s(s)))
                             }
                         }
                     }
@@ -1394,8 +1489,15 @@ fun XpanderPremiumDashboard(
                                         onDragStart = { dragAccum = 0f; showVolumeBadge = true },
                                         onHorizontalDrag = { _, dragAmount ->
                                             dragAccum += dragAmount
-                                            if (dragAccum > 32f) { onAdjustVolumeDelta(0.08f); dragAccum = 0f; showVolumeBadge = true }
-                                            else if (dragAccum < -32f) { onAdjustVolumeDelta(-0.08f); dragAccum = 0f; showVolumeBadge = true }
+                                            if (dragAccum > 26f) {
+                                                onAdjustVolumeDelta(0.08f)
+                                                dragAccum = 0f
+                                                showVolumeBadge = true
+                                            } else if (dragAccum < -26f) {
+                                                onAdjustVolumeDelta(-0.08f)
+                                                dragAccum = 0f
+                                                showVolumeBadge = true
+                                            }
                                         }
                                     )
                                 }
@@ -1445,7 +1547,7 @@ fun XpanderPremiumDashboard(
                 }
             }
 
-            // Bottom dock - أزرار مستقلة بمساحة لمس كبيرة
+            // Bottom Dock: أيقونات كبيرة ومريحة (ضغطة للفتح — ضغطة طويلة لتغيير البرنامج وحفظه)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1455,17 +1557,38 @@ fun XpanderPremiumDashboard(
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = { openMapsApp(context) }, modifier = Modifier.size(54.dp.s(s))) {
-                    Icon(Icons.Default.Navigation, contentDescription = "Maps", tint = accentColor, modifier = Modifier.size(32.dp.s(s)))
+                Box(
+                    modifier = Modifier
+                        .size(68.dp.s(s))
+                        .clip(CircleShape)
+                        .combinedClickable(onClick = onOpenMaps, onLongClick = onBindMaps),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Default.Navigation, contentDescription = "Maps", tint = accentColor, modifier = Modifier.size(40.dp.s(s)))
                 }
-                IconButton(onClick = { openBluetoothPhone(context) }, modifier = Modifier.size(54.dp.s(s))) {
-                    Icon(Icons.Default.PhoneInTalk, contentDescription = "Phone", tint = Color(0xFF00C853), modifier = Modifier.size(32.dp.s(s)))
+
+                Box(
+                    modifier = Modifier
+                        .size(68.dp.s(s))
+                        .clip(CircleShape)
+                        .combinedClickable(onClick = onOpenPhone, onLongClick = onBindPhone),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Default.PhoneInTalk, contentDescription = "Bluetooth Phone", tint = Color(0xFF00C853), modifier = Modifier.size(40.dp.s(s)))
                 }
-                IconButton(onClick = onOpenAndroidAuto, modifier = Modifier.size(54.dp.s(s))) {
-                    AndroidAutoLogoIcon(tint = accentColor, modifier = Modifier.size(30.dp.s(s)))
+
+                Box(
+                    modifier = Modifier
+                        .size(68.dp.s(s))
+                        .clip(CircleShape)
+                        .combinedClickable(onClick = onOpenAndroidAuto, onLongClick = onBindAndroidAuto),
+                    contentAlignment = Alignment.Center
+                ) {
+                    AndroidAutoLogoIcon(tint = accentColor, modifier = Modifier.size(38.dp.s(s)))
                 }
-                FilledTonalButton(onClick = onCycleThemeMode, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)) {
-                    Icon(if (lightsOn) Icons.Default.DarkMode else Icons.Default.LightMode, contentDescription = null, modifier = Modifier.size(22.dp.s(s)))
+
+                FilledTonalButton(onClick = onCycleThemeMode, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)) {
+                    Icon(if (lightsOn) Icons.Default.DarkMode else Icons.Default.LightMode, contentDescription = null, modifier = Modifier.size(26.dp.s(s)))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         when (themeMode) {
@@ -1473,15 +1596,17 @@ fun XpanderPremiumDashboard(
                             ThemeMode.DAY -> "DAY"
                             ThemeMode.NIGHT -> "NIGHT"
                         },
-                        fontSize = 12.sp.s(s),
+                        fontSize = 13.sp.s(s),
                         fontWeight = FontWeight.Bold
                     )
                 }
-                IconButton(onClick = onOpenSettings, modifier = Modifier.size(54.dp.s(s))) {
-                    Icon(Icons.Default.Settings, contentDescription = "Settings", tint = primaryText, modifier = Modifier.size(32.dp.s(s)))
+
+                IconButton(onClick = onOpenSettings, modifier = Modifier.size(68.dp.s(s))) {
+                    Icon(Icons.Default.Settings, contentDescription = "Settings", tint = primaryText, modifier = Modifier.size(40.dp.s(s)))
                 }
-                IconButton(onClick = onOpenApps, modifier = Modifier.size(54.dp.s(s))) {
-                    Icon(Icons.Default.Apps, contentDescription = "Apps", tint = primaryText, modifier = Modifier.size(32.dp.s(s)))
+
+                IconButton(onClick = onOpenApps, modifier = Modifier.size(68.dp.s(s))) {
+                    Icon(Icons.Default.Apps, contentDescription = "Apps", tint = primaryText, modifier = Modifier.size(40.dp.s(s)))
                 }
             }
         }
@@ -1494,7 +1619,7 @@ fun FullSettingsDialog(
     currentOdometer: Int,
     currentIntervalKm: Int,
     currentMonths: Int,
-    onChangeAndroidAutoApp: () -> Unit,
+    onBindTarget: (PickerTarget) -> Unit,
     onOpenDefaultLauncherSettings: () -> Unit,
     onDismiss: () -> Unit,
     onSave: (speedLimit: Int, odometer: Int, intervalKm: Int, months: Int) -> Unit,
@@ -1509,16 +1634,16 @@ fun FullSettingsDialog(
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Column(
             modifier = Modifier
-                .fillMaxWidth(0.82f)
-                .fillMaxHeight(0.88f)
+                .fillMaxWidth(0.84f)
+                .fillMaxHeight(0.90f)
                 .clip(RoundedCornerShape(22.dp))
                 .background(Color(0xFF141D28))
                 .border(1.dp, Color(0x555CF2FF), RoundedCornerShape(22.dp))
                 .padding(20.dp.s(s))
                 .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Text("إعدادات التنبيه والزيت", color = Color.White, fontSize = 20.sp.s(s), fontWeight = FontWeight.Bold)
+            Text("إعدادات الشاشة وربط الأزرار", color = Color.White, fontSize = 20.sp.s(s), fontWeight = FontWeight.Bold)
             Text("Speed Limit Alert: ${speedLimit.toInt()} km/h", color = DiamondAccent, fontSize = 15.sp.s(s), fontWeight = FontWeight.Bold)
             Slider(value = speedLimit, onValueChange = { speedLimit = it }, valueRange = 40f..180f)
 
@@ -1528,9 +1653,25 @@ fun FullSettingsDialog(
                 OutlinedTextField(value = monthsInput, onValueChange = { monthsInput = it.filter { c -> c.isDigit() } }, label = { Text("الشهور") }, singleLine = true, modifier = Modifier.weight(1f))
             }
 
-            OutlinedButton(onClick = onChangeAndroidAutoApp, modifier = Modifier.fillMaxWidth()) {
-                Text("تغيير برنامج Android Auto المرتبط", fontSize = 14.sp.s(s))
+            Text("ربط الأزرار بالبرامج الأصلية في الشاشة:", color = Color(0xFFB3E5FC), fontSize = 14.sp.s(s), fontWeight = FontWeight.SemiBold)
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { onBindTarget(PickerTarget.PHONE) }, modifier = Modifier.weight(1f)) {
+                    Text("ربط البلوتوث", fontSize = 13.sp.s(s))
+                }
+                OutlinedButton(onClick = { onBindTarget(PickerTarget.MUSIC) }, modifier = Modifier.weight(1f)) {
+                    Text("ربط الموسيقى", fontSize = 13.sp.s(s))
+                }
             }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { onBindTarget(PickerTarget.MAPS) }, modifier = Modifier.weight(1f)) {
+                    Text("ربط الخرائط", fontSize = 13.sp.s(s))
+                }
+                OutlinedButton(onClick = { onBindTarget(PickerTarget.ANDROID_AUTO) }, modifier = Modifier.weight(1f)) {
+                    Text("ربط Android Auto", fontSize = 13.sp.s(s))
+                }
+            }
+
             OutlinedButton(onClick = onOpenDefaultLauncherSettings, modifier = Modifier.fillMaxWidth()) {
                 Text("تعيين كـ Launcher افتراضي", fontSize = 14.sp.s(s))
             }
