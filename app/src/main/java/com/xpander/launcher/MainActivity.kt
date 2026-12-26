@@ -1,6 +1,7 @@
 package com.xpander.launcher
 
 import android.Manifest
+import android.bluetooth.BluetoothManager
 import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
@@ -15,6 +16,7 @@ import android.media.session.MediaController
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
 import android.net.Uri
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
@@ -109,6 +111,8 @@ class MainActivity : ComponentActivity() {
 
     private val volumePercent = mutableFloatStateOf(0.6f)
     private val isMuted = mutableStateOf(false)
+    private val wifiEnabled = mutableStateOf(false)
+    private val bluetoothEnabled = mutableStateOf(false)
 
     private val mediaReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -118,7 +122,9 @@ class MainActivity : ComponentActivity() {
             if (!track.isNullOrBlank()) trackTitle.value = track
             if (!artist.isNullOrBlank()) trackArtist.value = artist
             if (intent.hasExtra("playing")) {
-                isPlayingMusic.value = intent.getBooleanExtra("playing", false)
+                val playing = intent.getBooleanExtra("playing", false)
+                isPlayingMusic.value = playing
+                if (playing) stopTravelDua()
             }
             val dur = intent.getLongExtra("duration", intent.getIntExtra("duration", 0).toLong())
             if (dur > 0) trackDurationMs.longValue = dur
@@ -133,12 +139,14 @@ class MainActivity : ComponentActivity() {
         if (perms[Manifest.permission.ACCESS_FINE_LOCATION] == true) {
             speedManager?.start()
         }
+        refreshConnectivityState()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         syncVolumeFromSystem()
+        refreshConnectivityState()
 
         oilTracker = OilTracker(this)
         refreshOilStats()
@@ -174,6 +182,13 @@ class MainActivity : ComponentActivity() {
             val systemNightMode = (configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
             var manualLightOverride by remember { mutableStateOf<Boolean?>(null) }
             val lightsOn = manualLightOverride ?: systemNightMode
+
+            LaunchedEffect(Unit) {
+                while (true) {
+                    refreshConnectivityState()
+                    delay(4000)
+                }
+            }
 
             LaunchedEffect(isPlayingMusic.value, trackDurationMs.longValue) {
                 while (isPlayingMusic.value) {
@@ -216,6 +231,8 @@ class MainActivity : ComponentActivity() {
                         remainingOilPercent = remainingOilPercent.floatValue,
                         remainingMonths = oilTracker.getRemainingMonths(),
                         lightsOn = lightsOn,
+                        wifiEnabled = wifiEnabled.value,
+                        bluetoothEnabled = bluetoothEnabled.value,
                         volumePercent = volumePercent.floatValue,
                         isMuted = isMuted.value,
                         trackTitle = trackTitle.value,
@@ -224,19 +241,21 @@ class MainActivity : ComponentActivity() {
                         trackProgress = if (trackDurationMs.longValue > 0) {
                             (trackPositionMs.longValue.toFloat() / trackDurationMs.longValue.toFloat()).coerceIn(0f, 1f)
                         } else 0f,
-                        onAdjustVolumeDelta = { delta ->
-                            setVolumeDelta(delta)
-                        },
+                        onAdjustVolumeDelta = { delta -> setVolumeDelta(delta) },
                         onSpeakerClick = { showVolumeDialog = true },
                         onTogglePlayPause = {
+                            val nextPlaying = !isPlayingMusic.value
+                            if (nextPlaying) stopTravelDua()
                             sendMediaKey(this@MainActivity, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
-                            isPlayingMusic.value = !isPlayingMusic.value
+                            isPlayingMusic.value = nextPlaying
                         },
                         onPrevTrack = {
+                            stopTravelDua()
                             sendMediaKey(this@MainActivity, KeyEvent.KEYCODE_MEDIA_PREVIOUS)
                             trackPositionMs.longValue = 0L
                         },
                         onNextTrack = {
+                            stopTravelDua()
                             sendMediaKey(this@MainActivity, KeyEvent.KEYCODE_MEDIA_NEXT)
                             trackPositionMs.longValue = 0L
                         },
@@ -326,6 +345,21 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun refreshConnectivityState() {
+        try {
+            val wifiManager = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            wifiEnabled.value = wifiManager?.isWifiEnabled == true
+        } catch (_: Exception) {
+            wifiEnabled.value = false
+        }
+        try {
+            val btManager = getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+            bluetoothEnabled.value = btManager?.adapter?.isEnabled == true
+        } catch (_: Exception) {
+            bluetoothEnabled.value = false
+        }
+    }
+
     private fun syncVolumeFromSystem() {
         val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
         val curVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
@@ -390,7 +424,9 @@ class MainActivity : ComponentActivity() {
                     if (!artist.isNullOrBlank()) trackArtist.value = artist
                     if (dur > 0L) trackDurationMs.longValue = dur
                     if (state != null) {
-                        isPlayingMusic.value = state.state == PlaybackState.STATE_PLAYING
+                        val playing = state.state == PlaybackState.STATE_PLAYING
+                        isPlayingMusic.value = playing
+                        if (playing) stopTravelDua()
                         if (state.position >= 0L) trackPositionMs.longValue = state.position
                     }
                 }
@@ -430,11 +466,24 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun stopTravelDua() {
+        try {
+            duaPlayer?.let {
+                if (it.isPlaying) it.stop()
+                it.release()
+            }
+        } catch (_: Exception) { }
+        duaPlayer = null
+        try {
+            tts?.stop()
+        } catch (_: Exception) { }
+    }
+
     private fun playTravelDua() {
+        stopTravelDua()
         try {
             val resId = resources.getIdentifier("travel_dua", "raw", packageName)
             if (resId != 0) {
-                duaPlayer?.release()
                 duaPlayer = MediaPlayer.create(this, resId)
                 duaPlayer?.start()
                 return
@@ -461,9 +510,8 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
         try { unregisterReceiver(mediaReceiver) } catch (_: Exception) { }
         speedManager?.stop()
-        duaPlayer?.release()
+        stopTravelDua()
         gongPlayer?.release()
-        tts?.stop()
         tts?.shutdown()
     }
 }
@@ -535,7 +583,6 @@ fun AndroidAutoLogoIcon(
 ) {
     Canvas(modifier = modifier) {
         val cx = size.width / 2f
-        val cy = size.height / 2f
         val outer = Path().apply {
             moveTo(cx, size.height * 0.12f)
             lineTo(size.width * 0.88f, size.height * 0.84f)
@@ -784,26 +831,26 @@ fun WelcomeSplashScreen(
         Canvas(modifier = Modifier.fillMaxSize()) {
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(Color(0x384CE3FF), Color.Transparent),
-                    radius = size.width * 0.45f
+                    colors = listOf(Color(0x484CE3FF), Color.Transparent),
+                    radius = size.width * 0.44f
                 ),
                 center = Offset(size.width * 0.5f, size.height * 0.34f)
             )
             drawLine(
                 brush = Brush.linearGradient(
-                    colors = listOf(Color.Transparent, Color(0x334CE3FF), Color.Transparent)
+                    colors = listOf(Color.Transparent, Color(0x3D4CE3FF), Color.Transparent)
                 ),
                 start = Offset(0f, size.height * 0.72f),
                 end = Offset(size.width, size.height * 0.15f),
-                strokeWidth = 90f
+                strokeWidth = 96f
             )
             drawLine(
                 brush = Brush.linearGradient(
-                    colors = listOf(Color.Transparent, Color(0x224CE3FF), Color.Transparent)
+                    colors = listOf(Color.Transparent, Color(0x284CE3FF), Color.Transparent)
                 ),
                 start = Offset(size.width * 0.1f, size.height),
                 end = Offset(size.width * 0.9f, 0f),
-                strokeWidth = 45f
+                strokeWidth = 48f
             )
         }
 
@@ -813,7 +860,7 @@ fun WelcomeSplashScreen(
                 .offset(y = (-22).dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Canvas(modifier = Modifier.size(width = 164.dp, height = 132.dp)) {
+            Canvas(modifier = Modifier.size(width = 168.dp, height = 136.dp)) {
                 val cx = size.width / 2f
                 val cy = size.height * 0.58f
                 val h = size.height * 0.48f
@@ -842,7 +889,7 @@ fun WelcomeSplashScreen(
                 }
 
                 val metalBrush = Brush.linearGradient(
-                    colors = listOf(Color(0xFFFFFFFF), Color(0xFFB8C7D6), Color(0xFFE3EDF7))
+                    colors = listOf(Color(0xFFFFFFFF), Color(0xFFC2D0DE), Color(0xFFEAF3FC))
                 )
                 drawPath(topDiamond, brush = metalBrush)
                 drawPath(rightDiamond, brush = metalBrush)
@@ -863,11 +910,11 @@ fun WelcomeSplashScreen(
 
             Box(
                 modifier = Modifier
-                    .width(260.dp)
-                    .height(1.dp)
+                    .width(280.dp)
+                    .height(1.5.dp)
                     .background(
                         Brush.horizontalGradient(
-                            listOf(Color.Transparent, Color(0x664CE3FF), Color.Transparent)
+                            listOf(Color.Transparent, Color(0x994CE3FF), Color.Transparent)
                         )
                     )
             )
@@ -967,6 +1014,8 @@ fun XpanderPremiumDashboard(
     remainingOilPercent: Float,
     remainingMonths: Int,
     lightsOn: Boolean,
+    wifiEnabled: Boolean,
+    bluetoothEnabled: Boolean,
     volumePercent: Float,
     isMuted: Boolean,
     trackTitle: String,
@@ -1041,7 +1090,7 @@ fun XpanderPremiumDashboard(
     val primaryText = if (isDark) Color.White else Color(0xFF0B2239)
     val secondaryText = if (isDark) Color(0xFFB3E5FC) else Color(0xFF3A5A78)
     val accentColor = if (isDark) Color(0xFF4CE3FF) else Color(0xFF0077B6)
-    val iconMuted = if (isDark) Color.LightGray else Color(0xFF2D4A63)
+    val iconMuted = if (isDark) Color(0x5590A4AE) else Color(0x66546E7A)
     val trackColor = if (isDark) Color(0x33FFFFFF) else Color(0x220B2239)
 
     val infiniteTransition = rememberInfiniteTransition(label = "flash")
@@ -1073,11 +1122,11 @@ fun XpanderPremiumDashboard(
         label = "zigzag_phase"
     )
     val beamPulse by infiniteTransition.animateFloat(
-        initialValue = 0.86f,
-        targetValue = 1.08f,
+        initialValue = 0.88f,
+        targetValue = 1.16f,
         animationSpec = infiniteRepeatable(
             animation = tween(
-                durationMillis = if (speed > 0) (900 - (speed.coerceIn(0, 140) * 5)).coerceAtLeast(240) else 2200,
+                durationMillis = if (speed > 0) (850 - (speed.coerceIn(0, 140) * 5)).coerceAtLeast(220) else 2000,
                 easing = FastOutSlowInEasing
             ),
             repeatMode = RepeatMode.Reverse
@@ -1097,11 +1146,12 @@ fun XpanderPremiumDashboard(
         label = "car_bob"
     )
 
+    // ميل الطريق متوافق مع زاوية الكاميرا الخلفية لسيارة الإكسباندر في الصورة
     val roadTiltX = remember(speed, isCurrentlyBraking) {
         when {
-            speed == 0 -> 0f
-            isCurrentlyBraking -> -0.04f
-            else -> (speed.coerceIn(0, 140) / 140f) * 0.05f
+            speed == 0 -> -0.02f
+            isCurrentlyBraking -> -0.03f
+            else -> -0.02f - (speed.coerceIn(0, 140) / 140f) * 0.025f
         }
     }
 
@@ -1123,28 +1173,28 @@ fun XpanderPremiumDashboard(
                 brush = Brush.radialGradient(
                     colors = listOf(
                         when {
-                            isOverspeed -> Color(0x33FF3B30)
-                            isDark -> Color(0x384CE3FF)
+                            isOverspeed -> Color(0x38FF3B30)
+                            isDark -> Color(0x464CE3FF)
                             else -> Color(0x44FFFFFF)
                         },
                         Color.Transparent
                     )
                 ),
-                radius = size.height * 0.65f,
-                center = Offset(size.width * 0.70f, size.height * 0.56f)
+                radius = size.height * 0.66f,
+                center = Offset(size.width * 0.72f, size.height * 0.56f)
             )
 
             val tiltOffset = size.width * roadTiltX
-            val vanishX = size.width * 0.70f + tiltOffset * 0.5f
-            val vanishY = size.height * 0.30f
+            val vanishX = size.width * 0.72f + tiltOffset * 0.4f
+            val vanishY = size.height * 0.34f
 
-            if (speed > 0) {
-                val roadLeftBottom = size.width * 0.28f + tiltOffset
-                val roadRightBottom = size.width * 1.12f + tiltOffset
+            if (speed > 0 || isDark) {
+                val roadLeftBottom = size.width * 0.44f + tiltOffset
+                val roadRightBottom = size.width * 1.00f + tiltOffset
 
                 val roadPath = Path().apply {
-                    moveTo(vanishX - 18f, vanishY)
-                    lineTo(vanishX + 18f, vanishY)
+                    moveTo(vanishX - 16f, vanishY)
+                    lineTo(vanishX + 16f, vanishY)
                     lineTo(roadRightBottom, size.height)
                     lineTo(roadLeftBottom, size.height)
                     close()
@@ -1153,7 +1203,7 @@ fun XpanderPremiumDashboard(
                     path = roadPath,
                     brush = Brush.verticalGradient(
                         colors = if (isDark) {
-                            listOf(Color.Transparent, Color(0x5512263A), Color(0xCC0A1624), Color(0xEE050C14))
+                            listOf(Color.Transparent, Color(0x66163552), Color(0xD80D2136), Color(0xF2060F1A))
                         } else {
                             listOf(Color.Transparent, Color(0x44566D82), Color(0x883D5166), Color(0xBB2C3E50))
                         },
@@ -1162,55 +1212,57 @@ fun XpanderPremiumDashboard(
                     )
                 )
 
-                val edgeGlow = if (isOverspeed) Color(0x44FF3B30) else if (isDark) Color(0x444CE3FF) else Color(0x550077B6)
+                val edgeGlow = if (isOverspeed) Color(0x55FF3B30) else if (isDark) Color(0x664CE3FF) else Color(0x550077B6)
                 val edgeCore = if (isOverspeed) Color(0xFFFF3B30) else if (isDark) Color(0xFF4CE3FF) else Color(0xCCFFFFFF)
 
-                drawLine(edgeGlow, Offset(vanishX - 18f, vanishY), Offset(roadLeftBottom, size.height), strokeWidth = 14f)
-                drawLine(edgeGlow, Offset(vanishX + 18f, vanishY), Offset(roadRightBottom, size.height), strokeWidth = 14f)
-                drawLine(edgeCore, Offset(vanishX - 18f, vanishY), Offset(roadLeftBottom, size.height), strokeWidth = 3f)
-                drawLine(edgeCore, Offset(vanishX + 18f, vanishY), Offset(roadRightBottom, size.height), strokeWidth = 3f)
+                drawLine(edgeGlow, Offset(vanishX - 16f, vanishY), Offset(roadLeftBottom, size.height), strokeWidth = 16f)
+                drawLine(edgeGlow, Offset(vanishX + 16f, vanishY), Offset(roadRightBottom, size.height), strokeWidth = 16f)
+                drawLine(edgeCore, Offset(vanishX - 16f, vanishY), Offset(roadLeftBottom, size.height), strokeWidth = 3.5f)
+                drawLine(edgeCore, Offset(vanishX + 16f, vanishY), Offset(roadRightBottom, size.height), strokeWidth = 3.5f)
 
-                val laneOffsets = listOf(-0.28f, 0.28f)
-                val dashes = 7
-                for (laneFactor in laneOffsets) {
-                    for (i in 0 until dashes) {
-                        val t1 = ((i.toFloat() / dashes) + roadPhase / dashes).coerceIn(0f, 1f)
-                        val t2 = (t1 + 0.065f).coerceIn(0f, 1f)
-                        val p1 = t1 * t1
-                        val p2 = t2 * t2
-                        val y1 = vanishY + (size.height - vanishY) * p1
-                        val y2 = vanishY + (size.height - vanishY) * p2
-                        val halfWidth1 = 18f + ((roadRightBottom - roadLeftBottom) / 2f - 18f) * p1
-                        val halfWidth2 = 18f + ((roadRightBottom - roadLeftBottom) / 2f - 18f) * p2
-                        val x1 = vanishX + halfWidth1 * laneFactor
-                        val x2 = vanishX + halfWidth2 * laneFactor
-                        val alpha = (p1 * 0.95f).coerceIn(0.05f, 0.85f)
+                if (speed > 0) {
+                    val laneOffsets = listOf(-0.26f, 0.26f)
+                    val dashes = 7
+                    for (laneFactor in laneOffsets) {
+                        for (i in 0 until dashes) {
+                            val t1 = ((i.toFloat() / dashes) + roadPhase / dashes).coerceIn(0f, 1f)
+                            val t2 = (t1 + 0.065f).coerceIn(0f, 1f)
+                            val p1 = t1 * t1
+                            val p2 = t2 * t2
+                            val y1 = vanishY + (size.height - vanishY) * p1
+                            val y2 = vanishY + (size.height - vanishY) * p2
+                            val halfWidth1 = 16f + ((roadRightBottom - roadLeftBottom) / 2f - 16f) * p1
+                            val halfWidth2 = 16f + ((roadRightBottom - roadLeftBottom) / 2f - 16f) * p2
+                            val x1 = vanishX + halfWidth1 * laneFactor
+                            val x2 = vanishX + halfWidth2 * laneFactor
+                            val alpha = (p1 * 0.95f).coerceIn(0.05f, 0.88f)
 
-                        drawLine(
-                            color = (if (isDark) Color(0xFF9BEFFF) else Color.White).copy(alpha = alpha),
-                            start = Offset(x1, y1),
-                            end = Offset(x2, y2),
-                            strokeWidth = 1.5f + p1 * 5.5f,
-                            cap = StrokeCap.Round
-                        )
+                            drawLine(
+                                color = (if (isDark) Color(0xFFB8F4FF) else Color.White).copy(alpha = alpha),
+                                start = Offset(x1, y1),
+                                end = Offset(x2, y2),
+                                strokeWidth = 1.5f + p1 * 5.5f,
+                                cap = StrokeCap.Round
+                            )
+                        }
                     }
                 }
             }
 
             if (isDark) {
                 val beamColor = if (isCurrentlyBraking) Color(0xFFFF3B30) else Color(0xFF4CE3FF)
-                val beamAlpha = (if (speed > 0) 0.24f else 0.14f) * beamPulse
+                val beamAlpha = (if (speed > 0) 0.36f else 0.22f) * beamPulse
 
                 val leftBeam = Path().apply {
-                    moveTo(vanishX - 42f, size.height * 0.63f + carBobY)
-                    lineTo(vanishX - 18f, vanishY)
-                    lineTo(vanishX + 6f, vanishY)
+                    moveTo(vanishX - 48f, size.height * 0.65f + carBobY)
+                    lineTo(roadLeftBottomOrFallback(size.width, tiltOffset), size.height)
+                    lineTo(vanishX + 10f, vanishY)
                     close()
                 }
                 val rightBeam = Path().apply {
-                    moveTo(vanishX + 42f, size.height * 0.63f + carBobY)
-                    lineTo(vanishX - 6f, vanishY)
-                    lineTo(vanishX + 18f, vanishY)
+                    moveTo(vanishX + 48f, size.height * 0.65f + carBobY)
+                    lineTo(vanishX - 10f, vanishY)
+                    lineTo(size.width * 1.00f + tiltOffset, size.height)
                     close()
                 }
 
@@ -1218,7 +1270,7 @@ fun XpanderPremiumDashboard(
                     path = leftBeam,
                     brush = Brush.verticalGradient(
                         colors = listOf(beamColor.copy(alpha = beamAlpha), Color.Transparent),
-                        startY = size.height * 0.63f,
+                        startY = size.height * 0.65f,
                         endY = vanishY
                     )
                 )
@@ -1226,27 +1278,25 @@ fun XpanderPremiumDashboard(
                     path = rightBeam,
                     brush = Brush.verticalGradient(
                         colors = listOf(beamColor.copy(alpha = beamAlpha), Color.Transparent),
-                        startY = size.height * 0.63f,
+                        startY = size.height * 0.65f,
                         endY = vanishY
                     )
                 )
 
-                if (speed > 0) {
-                    val waveCount = 3
-                    for (i in 0 until waveCount) {
-                        val t = ((i.toFloat() / waveCount) + roadPhase) % 1f
-                        val y = size.height * 0.64f - (size.height * 0.34f) * t
-                        val halfW = (size.width * 0.14f) * (1f - t * 0.72f)
-                        val waveAlpha = ((1f - t) * 0.38f * beamPulse).coerceIn(0.04f, 0.45f)
+                val waveCount = if (speed > 0) 4 else 2
+                for (i in 0 until waveCount) {
+                    val t = ((i.toFloat() / waveCount) + (if (speed > 0) roadPhase else beamPulse * 0.2f)) % 1f
+                    val y = size.height * 0.94f - (size.height * 0.56f) * t
+                    val halfW = (size.width * 0.16f) * (1f - t * 0.68f)
+                    val waveAlpha = ((1f - t) * (if (speed > 0) 0.52f else 0.24f) * beamPulse).coerceIn(0.05f, 0.62f)
 
-                        drawLine(
-                            color = beamColor.copy(alpha = waveAlpha),
-                            start = Offset(vanishX - halfW, y),
-                            end = Offset(vanishX + halfW, y),
-                            strokeWidth = (5f * (1f - t * 0.6f)).coerceAtLeast(1.5f),
-                            cap = StrokeCap.Round
-                        )
-                    }
+                    drawLine(
+                        color = beamColor.copy(alpha = waveAlpha),
+                        start = Offset(vanishX - halfW + tiltOffset * (1f - t), y),
+                        end = Offset(vanishX + halfW + tiltOffset * (1f - t), y),
+                        strokeWidth = (6.5f * (1f - t * 0.55f)).coerceAtLeast(1.8f),
+                        cap = StrokeCap.Round
+                    )
                 }
             }
 
@@ -1254,10 +1304,10 @@ fun XpanderPremiumDashboard(
                 drawOval(
                     brush = Brush.radialGradient(
                         colors = listOf(Color(0x99000000), Color.Transparent),
-                        center = Offset(size.width * 0.70f + tiltOffset * 0.6f, size.height * 0.72f),
+                        center = Offset(size.width * 0.72f + tiltOffset * 0.5f, size.height * 0.72f),
                         radius = size.width * 0.16f
                     ),
-                    topLeft = Offset(size.width * 0.56f + tiltOffset * 0.6f, size.height * 0.68f),
+                    topLeft = Offset(size.width * 0.58f + tiltOffset * 0.5f, size.height * 0.68f),
                     size = Size(size.width * 0.28f, size.height * 0.08f)
                 )
             }
@@ -1292,8 +1342,18 @@ fun XpanderPremiumDashboard(
                         Text("دعاء السفر", color = primaryText, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
                     Text("24°C", color = primaryText, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                    Icon(Icons.Default.Wifi, contentDescription = null, tint = iconMuted, modifier = Modifier.size(16.dp))
-                    Icon(Icons.Default.Bluetooth, contentDescription = null, tint = iconMuted, modifier = Modifier.size(16.dp))
+                    Icon(
+                        Icons.Default.Wifi,
+                        contentDescription = "Wi-Fi",
+                        tint = if (wifiEnabled) accentColor else iconMuted,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Icon(
+                        Icons.Default.Bluetooth,
+                        contentDescription = "Bluetooth",
+                        tint = if (bluetoothEnabled) accentColor else iconMuted,
+                        modifier = Modifier.size(16.dp)
+                    )
                 }
 
                 Box(
@@ -1579,8 +1639,7 @@ fun XpanderPremiumDashboard(
                                         }
                                     }
                                 )
-                            }
-                            .clickable { onToggleLights() },
+                            },
                         label = "car_transition"
                     ) { resId ->
                         if (resId != 0) {
@@ -1715,6 +1774,9 @@ fun XpanderPremiumDashboard(
         }
     }
 }
+
+private fun roadLeftBottomOrFallback(width: Float, tiltOffset: Float): Float =
+    width * 0.44f + tiltOffset
 
 @Composable
 fun FullSettingsDialog(
