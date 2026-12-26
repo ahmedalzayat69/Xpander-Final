@@ -25,6 +25,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -470,9 +471,21 @@ fun XpanderPremiumDashboard(
         animationSpec = infiniteRepeatable(tween(320), RepeatMode.Reverse),
         label = "alpha"
     )
+    val roadPhase by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(
+                durationMillis = if (speed > 0) (1400 - (speed.coerceIn(0, 120) * 8)).coerceAtLeast(300) else 5000,
+                easing = LinearEasing
+            ),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "road_phase"
+    )
+
     val accentCyan = Color(0xFF4CE3FF)
     val speedColor = if (isOverspeed) Color(0xFFFF3B30).copy(alpha = flashAlpha) else accentCyan
-
     val glassBg = Color(0x220D1F33)
     val glassBorder = Color(0x3D80D8FF)
 
@@ -487,6 +500,7 @@ fun XpanderPremiumDashboard(
                 )
             )
     ) {
+        // الإضاءة المحيطية + الشارع المتحرك مع السرعة
         Canvas(modifier = Modifier.fillMaxSize()) {
             drawCircle(
                 brush = Brush.radialGradient(
@@ -498,6 +512,49 @@ fun XpanderPremiumDashboard(
                 radius = size.height * 0.65f,
                 center = Offset(size.width * 0.72f, size.height * 0.55f)
             )
+
+            if (speed > 0) {
+                val vanishX = size.width * 0.70f
+                val vanishY = size.height * 0.34f
+                val roadLeftBottom = size.width * 0.34f
+                val roadRightBottom = size.width * 1.06f
+
+                val roadPath = Path().apply {
+                    moveTo(vanishX - 24f, vanishY)
+                    lineTo(vanishX + 24f, vanishY)
+                    lineTo(roadRightBottom, size.height)
+                    lineTo(roadLeftBottom, size.height)
+                    close()
+                }
+                drawPath(
+                    path = roadPath,
+                    brush = Brush.verticalGradient(
+                        colors = listOf(Color.Transparent, Color(0x284CE3FF), Color(0x5506101B)),
+                        startY = vanishY,
+                        endY = size.height
+                    )
+                )
+
+                val lineColor = if (isOverspeed) Color(0x88FF3B30) else Color(0x884CE3FF)
+                drawLine(lineColor, Offset(vanishX - 24f, vanishY), Offset(roadLeftBottom, size.height), strokeWidth = 4f)
+                drawLine(lineColor, Offset(vanishX + 24f, vanishY), Offset(roadRightBottom, size.height), strokeWidth = 4f)
+
+                val dashes = 6
+                for (i in 0 until dashes) {
+                    val t1 = ((i.toFloat() / dashes) + roadPhase / dashes).coerceIn(0f, 1f)
+                    val t2 = (t1 + 0.08f).coerceIn(0f, 1f)
+                    val y1 = vanishY + (size.height - vanishY) * (t1 * t1)
+                    val y2 = vanishY + (size.height - vanishY) * (t2 * t2)
+                    val alpha = (t1 * 0.9f).coerceIn(0.1f, 0.85f)
+                    drawLine(
+                        color = Color(0xFFFFFFFF).copy(alpha = alpha),
+                        start = Offset(vanishX, y1),
+                        end = Offset(vanishX, y2),
+                        strokeWidth = 2f + t1 * 6f,
+                        cap = StrokeCap.Round
+                    )
+                }
+            }
         }
 
         Column(
@@ -724,18 +781,45 @@ fun XpanderPremiumDashboard(
                         Text("Alert: $speedLimit km/h", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     }
 
-                    if (imageResId != 0) {
-                        Image(
-                            painter = painterResource(id = imageResId),
-                            contentDescription = "Xpander",
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier
-                                .align(Alignment.Center)
-                                .fillMaxWidth(0.95f)
-                                .fillMaxHeight(0.75f)
-                                .offset(y = 26.dp)
-                                .clickable { onToggleLights() }
-                        )
+                    // انتقال احترافي (Fade + Scale) عند الوقوف أو تشغيل/إطفاء النور
+                    val targetScale by animateFloatAsState(
+                        targetValue = if (speed == 0) 0.96f else 1.03f,
+                        animationSpec = tween(durationMillis = 700, easing = FastOutSlowInEasing),
+                        label = "car_scale"
+                    )
+
+                    AnimatedContent(
+                        targetState = imageResId,
+                        transitionSpec = {
+                            (fadeIn(animationSpec = tween(650)) +
+                                scaleIn(
+                                    initialScale = 0.92f,
+                                    animationSpec = tween(650, easing = FastOutSlowInEasing)
+                                )) togetherWith
+                            (fadeOut(animationSpec = tween(450)) +
+                                scaleOut(
+                                    targetScale = 1.04f,
+                                    animationSpec = tween(450, easing = FastOutSlowInEasing)
+                                ))
+                        },
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .fillMaxWidth(0.95f)
+                            .fillMaxHeight(0.75f)
+                            .offset(y = 26.dp)
+                            .clickable { onToggleLights() },
+                        label = "car_transition"
+                    ) { resId ->
+                        if (resId != 0) {
+                            Image(
+                                painter = painterResource(id = resId),
+                                contentDescription = "Xpander",
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .scale(targetScale)
+                            )
+                        }
                     }
 
                     Box(
