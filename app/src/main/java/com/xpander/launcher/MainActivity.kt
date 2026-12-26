@@ -1,7 +1,6 @@
 package com.xpander.launcher
 
 import android.Manifest
-import android.annotation.SuppressLint
 import android.bluetooth.BluetoothManager
 import android.content.BroadcastReceiver
 import android.content.ComponentName
@@ -26,8 +25,6 @@ import android.provider.MediaStore
 import android.provider.Settings
 import android.speech.tts.TextToSpeech
 import android.view.KeyEvent
-import android.webkit.WebView
-import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -45,6 +42,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.pager.VerticalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -76,7 +75,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.graphics.drawable.toBitmap
@@ -96,7 +94,7 @@ enum class ThemeMode { AUTO, DAY, NIGHT }
 enum class PickerTarget(val prefKey: String, val title: String) {
     NONE("", "كل التطبيقات"),
     MAPS("maps_pkg", "اختر برنامج الخرائط"),
-    PHONE("phone_pkg", "اختر برنامج مكالمات البلوتوث"),
+    PHONE("phone_pkg", "اختر برنامج مكالمات / BT Music"),
     MUSIC("music_pkg", "اختر مشغل الموسيقى"),
     ANDROID_AUTO("android_auto_pkg", "اختر برنامج Android Auto")
 }
@@ -437,6 +435,8 @@ class MainActivity : ComponentActivity() {
                 FullSettingsDialog(
                     currentSpeedLimit = speedLimit,
                     currentOdometer = currentOdometerKm.doubleValue.toInt(),
+                    currentLastOilKm = oilTracker.lastOilChangeKm.toInt(),
+                    currentLastOilDateMs = oilTracker.lastOilChangeDateMs,
                     currentIntervalKm = oilTracker.oilIntervalKm.toInt(),
                     currentMonths = oilTracker.targetMonths,
                     onBindTarget = { target ->
@@ -449,12 +449,13 @@ class MainActivity : ComponentActivity() {
                         openDefaultLauncherSettings(this@MainActivity)
                     },
                     onDismiss = { showSettingsDialog = false },
-                    onSave = { newLimit, newOdo, newInterval, newMonths ->
+                    onSave = { newLimit, newOdo, newLastOilKm, newLastOilDateMs, newInterval, newMonths ->
                         speedLimit = newLimit
                         prefs.edit().putInt("speed_limit", newLimit).apply()
                         oilTracker.currentOdometerKm = newOdo.toDouble()
                         oilTracker.oilIntervalKm = newInterval.toDouble()
                         oilTracker.targetMonths = newMonths
+                        oilTracker.setLastOilChange(newLastOilKm.toDouble(), newLastOilDateMs)
                         refreshOilStats()
                         showSettingsDialog = false
                     },
@@ -948,20 +949,6 @@ fun AppsDrawerDialog(
             }
         }
 
-        try {
-            for (appInfo in pm.getInstalledApplications(PackageManager.MATCH_ALL)) {
-                val pkg = appInfo.packageName
-                if (resolvedMap.containsKey(pkg)) continue
-                val launch = pm.getLaunchIntentForPackage(pkg)
-                val label = pm.getApplicationLabel(appInfo).toString()
-                val bmp = try {
-                    (launch?.let { pm.resolveActivity(it, 0)?.loadIcon(pm) } ?: appInfo.loadIcon(pm))
-                        .toBitmap(width = 128, height = 128).asImageBitmap()
-                } catch (_: Exception) { null }
-                resolvedMap[pkg] = AppInfo(label, pkg, bmp)
-            }
-        } catch (_: Exception) { }
-
         resolvedMap.values.sortedBy { it.label.lowercase() }
     }
 
@@ -1024,7 +1011,6 @@ fun AppsDrawerDialog(
     }
 }
 
-@SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun LiveMapPreviewCard(
     accentColor: Color,
@@ -1037,7 +1023,6 @@ fun LiveMapPreviewCard(
     modifier: Modifier = Modifier
 ) {
     val s = rememberUiScale()
-    var webFailed by remember { mutableStateOf(false) }
 
     Column(
         modifier = modifier
@@ -1081,39 +1066,41 @@ fun LiveMapPreviewCard(
                 .weight(1f)
                 .padding(vertical = 6.dp)
                 .clip(RoundedCornerShape(12.dp))
+                .background(Color(0xFF0A1926))
                 .clickable { onOpenFullMaps() }
         ) {
-            if (!webFailed) {
-                AndroidView(
-                    factory = { ctx ->
-                        WebView(ctx).apply {
-                            settings.javaScriptEnabled = true
-                            settings.domStorageEnabled = true
-                            webViewClient = object : WebViewClient() {
-                                override fun onReceivedError(view: WebView?, errorCode: Int, description: String?, failingUrl: String?) {
-                                    webFailed = true
-                                }
-                            }
-                            val html = """
-                                <html><body style="margin:0;padding:0;background:#0b1929;">
-                                <iframe width="100%" height="100%" frameborder="0" style="border:0"
-                                src="https://www.openstreetmap.org/export/embed.html?bbox=31.14%2C30.94%2C31.22%2C31.00&amp;layer=mapnik"></iframe>
-                                </body></html>
-                            """.trimIndent()
-                            loadDataWithBaseURL("https://www.openstreetmap.org", html, "text/html", "utf-8", null)
-                        }
-                    },
-                    modifier = Modifier.fillMaxSize()
-                )
-            } else {
-                Canvas(modifier = Modifier.fillMaxSize().background(Color(0x33000000))) {
-                    drawLine(accentColor, Offset(0f, size.height * 0.85f), Offset(size.width, size.height * 0.2f), 6f, cap = StrokeCap.Round)
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val gridColor = accentColor.copy(alpha = 0.14f)
+                for (i in 1..5) {
+                    val x = size.width * (i / 6f)
+                    drawLine(gridColor, Offset(x, 0f), Offset(x, size.height), strokeWidth = 1.5f)
                 }
+                for (i in 1..3) {
+                    val y = size.height * (i / 4f)
+                    drawLine(gridColor, Offset(0f, y), Offset(size.width, y), strokeWidth = 1.5f)
+                }
+                val route = Path().apply {
+                    moveTo(size.width * 0.12f, size.height * 0.85f)
+                    cubicTo(
+                        size.width * 0.35f, size.height * 0.55f,
+                        size.width * 0.60f, size.height * 0.65f,
+                        size.width * 0.88f, size.height * 0.22f
+                    )
+                }
+                drawPath(route, color = accentColor, style = Stroke(width = 6f, cap = StrokeCap.Round))
+                drawCircle(color = Color(0xFF00E676), radius = 9f, center = Offset(size.width * 0.12f, size.height * 0.85f))
+                drawCircle(color = DiamondAccent, radius = 9f, center = Offset(size.width * 0.88f, size.height * 0.22f))
             }
+            Text(
+                text = "اضغط لفتح الخرائط المباشرة",
+                color = secondaryText,
+                fontSize = 11.sp.s(s),
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 6.dp)
+            )
         }
 
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text("Live Map", color = accentColor, fontSize = 11.sp.s(s), fontWeight = FontWeight.SemiBold)
+            Text("Navigation", color = accentColor, fontSize = 11.sp.s(s), fontWeight = FontWeight.SemiBold)
             Text("ODO: $odometerKm km", color = secondaryText, fontSize = 11.sp.s(s))
         }
     }
@@ -1311,6 +1298,7 @@ fun XpanderPremiumDashboard(
         label = "zigzag"
     )
     val speedColor = if (isOverspeed) Color(0xFFFF3B30) else accentColor
+    val mediaPagerState = rememberPagerState(pageCount = { 2 })
 
     Box(
         modifier = Modifier
@@ -1389,59 +1377,118 @@ fun XpanderPremiumDashboard(
                         modifier = Modifier.weight(1.12f)
                     )
 
-                    Column(
+                    Box(
                         modifier = Modifier
                             .weight(0.88f)
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(18.dp))
                             .background(glassBg)
                             .border(1.dp, glassBorder, RoundedCornerShape(18.dp))
-                            .combinedClickable(
-                                onClick = onOpenMusic,
-                                onLongClick = onBindMusic
-                            )
-                            .padding(12.dp.s(s)),
-                        verticalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Box(
-                                modifier = Modifier.size(44.dp.s(s)).background(accentColor.copy(alpha = 0.22f), RoundedCornerShape(10.dp)),
-                                contentAlignment = Alignment.Center
+                        VerticalPager(
+                            state = mediaPagerState,
+                            modifier = Modifier.fillMaxSize()
+                        ) { page ->
+                            val isBtPage = page == 1
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .combinedClickable(
+                                        onClick = { if (isBtPage) onOpenPhone() else onOpenMusic() },
+                                        onLongClick = { if (isBtPage) onBindPhone() else onBindMusic() }
+                                    )
+                                    .padding(12.dp.s(s)),
+                                verticalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Icon(Icons.Default.MusicNote, contentDescription = null, tint = accentColor, modifier = Modifier.size(26.dp.s(s)))
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(trackTitle, color = primaryText, fontSize = 15.sp.s(s), fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(trackArtist, color = secondaryText, fontSize = 12.sp.s(s), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(44.dp.s(s))
+                                            .background(
+                                                (if (isBtPage) Color(0xFF2196F3) else accentColor).copy(alpha = 0.22f),
+                                                RoundedCornerShape(10.dp)
+                                            ),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            if (isBtPage) Icons.Default.BluetoothAudio else Icons.Default.MusicNote,
+                                            contentDescription = null,
+                                            tint = if (isBtPage) Color(0xFF4FC3F7) else accentColor,
+                                            modifier = Modifier.size(26.dp.s(s))
+                                        )
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            if (isBtPage) "BT Music" else trackTitle,
+                                            color = primaryText,
+                                            fontSize = 15.sp.s(s),
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            if (isBtPage) "اسحب لفوق/تحت للتبديل • Hold to bind" else trackArtist,
+                                            color = secondaryText,
+                                            fontSize = 12.sp.s(s),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+
+                                ZigZagMusicProgress(
+                                    progress = trackProgress,
+                                    isPlaying = isPlayingMusic,
+                                    phase = zigZagPhase,
+                                    color = if (isBtPage) Color(0xFF4FC3F7) else accentColor,
+                                    trackColor = trackColor,
+                                    modifier = Modifier.fillMaxWidth().height(18.dp.s(s))
+                                )
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceEvenly,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    IconButton(onClick = onPrevTrack, modifier = Modifier.size(50.dp.s(s))) {
+                                        Icon(Icons.Default.SkipPrevious, contentDescription = "Previous", tint = primaryText, modifier = Modifier.size(30.dp.s(s)))
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .size(50.dp.s(s))
+                                            .clip(CircleShape)
+                                            .background(if (isBtPage) Color(0xFF4FC3F7) else accentColor)
+                                            .clickable { onTogglePlayPause() },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            if (isPlayingMusic) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                            contentDescription = "Play/Pause",
+                                            tint = Color.Black,
+                                            modifier = Modifier.size(30.dp.s(s))
+                                        )
+                                    }
+                                    IconButton(onClick = onNextTrack, modifier = Modifier.size(50.dp.s(s))) {
+                                        Icon(Icons.Default.SkipNext, contentDescription = "Next", tint = primaryText, modifier = Modifier.size(30.dp.s(s)))
+                                    }
+                                }
                             }
                         }
 
-                        ZigZagMusicProgress(
-                            progress = trackProgress,
-                            isPlaying = isPlayingMusic,
-                            phase = zigZagPhase,
-                            color = accentColor,
-                            trackColor = trackColor,
-                            modifier = Modifier.fillMaxWidth().height(20.dp.s(s))
-                        )
-
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-                            IconButton(onClick = onPrevTrack, modifier = Modifier.size(56.dp.s(s))) {
-                                Icon(Icons.Default.SkipPrevious, contentDescription = "Previous", tint = primaryText, modifier = Modifier.size(34.dp.s(s)))
-                            }
-                            Box(
-                                modifier = Modifier.size(56.dp.s(s)).clip(CircleShape).background(accentColor).clickable { onTogglePlayPause() },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    if (isPlayingMusic) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                    contentDescription = "Play/Pause",
-                                    tint = Color.Black,
-                                    modifier = Modifier.size(34.dp.s(s))
+                        Column(
+                            modifier = Modifier.align(Alignment.CenterEnd).padding(end = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            repeat(2) { i ->
+                                Box(
+                                    modifier = Modifier
+                                        .size(width = 4.dp, height = if (mediaPagerState.currentPage == i) 14.dp else 6.dp)
+                                        .clip(CircleShape)
+                                        .background(if (mediaPagerState.currentPage == i) accentColor else secondaryText.copy(alpha = 0.4f))
                                 )
-                            }
-                            IconButton(onClick = onNextTrack, modifier = Modifier.size(56.dp.s(s))) {
-                                Icon(Icons.Default.SkipNext, contentDescription = "Next", tint = primaryText, modifier = Modifier.size(34.dp.s(s)))
                             }
                         }
                     }
@@ -1547,7 +1594,6 @@ fun XpanderPremiumDashboard(
                 }
             }
 
-            // Bottom Dock: أيقونات كبيرة ومريحة (ضغطة للفتح — ضغطة طويلة لتغيير البرنامج وحفظه)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1617,17 +1663,23 @@ fun XpanderPremiumDashboard(
 fun FullSettingsDialog(
     currentSpeedLimit: Int,
     currentOdometer: Int,
+    currentLastOilKm: Int,
+    currentLastOilDateMs: Long,
     currentIntervalKm: Int,
     currentMonths: Int,
     onBindTarget: (PickerTarget) -> Unit,
     onOpenDefaultLauncherSettings: () -> Unit,
     onDismiss: () -> Unit,
-    onSave: (speedLimit: Int, odometer: Int, intervalKm: Int, months: Int) -> Unit,
+    onSave: (speedLimit: Int, odometer: Int, lastOilKm: Int, lastOilDateMs: Long, intervalKm: Int, months: Int) -> Unit,
     onResetOil: (intervalKm: Int, months: Int) -> Unit
 ) {
     val s = rememberUiScale()
+    val dateFmt = remember { SimpleDateFormat("yyyy-MM-dd", Locale.ENGLISH) }
+
     var speedLimit by remember { mutableFloatStateOf(currentSpeedLimit.toFloat()) }
     var odoInput by remember { mutableStateOf(currentOdometer.toString()) }
+    var lastOilKmInput by remember { mutableStateOf(currentLastOilKm.toString()) }
+    var lastOilDateInput by remember { mutableStateOf(dateFmt.format(Date(currentLastOilDateMs))) }
     var intervalInput by remember { mutableStateOf(currentIntervalKm.toString()) }
     var monthsInput by remember { mutableStateOf(currentMonths.toString()) }
 
@@ -1648,9 +1700,14 @@ fun FullSettingsDialog(
             Slider(value = speedLimit, onValueChange = { speedLimit = it }, valueRange = 40f..180f)
 
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(value = odoInput, onValueChange = { odoInput = it.filter { c -> c.isDigit() } }, label = { Text("ODO كم") }, singleLine = true, modifier = Modifier.weight(1f))
-                OutlinedTextField(value = intervalInput, onValueChange = { intervalInput = it.filter { c -> c.isDigit() } }, label = { Text("الزيت كم") }, singleLine = true, modifier = Modifier.weight(1f))
+                OutlinedTextField(value = odoInput, onValueChange = { odoInput = it.filter { c -> c.isDigit() } }, label = { Text("العداد الحالي كم") }, singleLine = true, modifier = Modifier.weight(1f))
+                OutlinedTextField(value = intervalInput, onValueChange = { intervalInput = it.filter { c -> c.isDigit() } }, label = { Text("صلاحية الزيت كم") }, singleLine = true, modifier = Modifier.weight(1f))
                 OutlinedTextField(value = monthsInput, onValueChange = { monthsInput = it.filter { c -> c.isDigit() } }, label = { Text("الشهور") }, singleLine = true, modifier = Modifier.weight(1f))
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(value = lastOilKmInput, onValueChange = { lastOilKmInput = it.filter { c -> c.isDigit() } }, label = { Text("آخر غيار زيت (كم)") }, singleLine = true, modifier = Modifier.weight(1f))
+                OutlinedTextField(value = lastOilDateInput, onValueChange = { lastOilDateInput = it }, label = { Text("تاريخ آخر غيار (yyyy-MM-dd)") }, singleLine = true, modifier = Modifier.weight(1f))
             }
 
             Text("ربط الأزرار بالبرامج الأصلية في الشاشة:", color = Color(0xFFB3E5FC), fontSize = 14.sp.s(s), fontWeight = FontWeight.SemiBold)
@@ -1680,9 +1737,16 @@ fun FullSettingsDialog(
                 TextButton(onClick = { onResetOil(intervalInput.toIntOrNull() ?: currentIntervalKm, monthsInput.toIntOrNull() ?: currentMonths) }) { Text("تم غيار الزيت") }
                 TextButton(onClick = onDismiss) { Text("إلغاء") }
                 Button(onClick = {
+                    val parsedDateMs = try {
+                        dateFmt.parse(lastOilDateInput.trim())?.time ?: currentLastOilDateMs
+                    } catch (_: Exception) {
+                        currentLastOilDateMs
+                    }
                     onSave(
                         speedLimit.toInt(),
                         odoInput.toIntOrNull() ?: currentOdometer,
+                        lastOilKmInput.toIntOrNull() ?: currentLastOilKm,
+                        parsedDateMs,
                         intervalInput.toIntOrNull() ?: currentIntervalKm,
                         monthsInput.toIntOrNull() ?: currentMonths
                     )
