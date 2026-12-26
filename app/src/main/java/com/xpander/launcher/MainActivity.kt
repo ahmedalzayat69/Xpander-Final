@@ -91,9 +91,9 @@ private const val TRAVEL_DUA_TEXT =
 
 private val DiamondAccent = Color(0xFF5CF2FF)
 
-private enum class ThemeMode { AUTO, DAY, NIGHT }
+enum class ThemeMode { AUTO, DAY, NIGHT }
 
-private enum class PickerTarget(val prefKey: String, val title: String) {
+enum class PickerTarget(val prefKey: String, val title: String) {
     NONE("", "كل التطبيقات"),
     MAPS("maps_pkg", "اختر برنامج الخرائط"),
     PHONE("phone_pkg", "اختر برنامج مكالمات البلوتوث"),
