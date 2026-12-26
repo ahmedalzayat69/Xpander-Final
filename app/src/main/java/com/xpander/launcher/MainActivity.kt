@@ -2,9 +2,14 @@ package com.xpander.launcher
 
 import android.Manifest
 import android.content.Context
+import android.content.Intent
+import android.content.res.Configuration
+import android.media.AudioManager
 import android.media.MediaPlayer
+import android.net.Uri
 import android.os.Bundle
 import android.speech.tts.TextToSpeech
+import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -34,6 +39,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -97,9 +103,10 @@ class MainActivity : ComponentActivity() {
             var speedLimit by remember { mutableIntStateOf(prefs.getInt("speed_limit", 120)) }
             var showSettingsDialog by remember { mutableStateOf(false) }
 
-            val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
-            val isNightMode = hour !in 6..17
-            var lightsOn by remember { mutableStateOf(isNightMode) }
+            val configuration = LocalConfiguration.current
+            val systemNightMode = (configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+            var manualLightOverride by remember { mutableStateOf<Boolean?>(null) }
+            val lightsOn = manualLightOverride ?: systemNightMode
 
             val isOverspeed = speedKmh.intValue > speedLimit
             LaunchedEffect(isOverspeed) {
@@ -134,7 +141,9 @@ class MainActivity : ComponentActivity() {
                         remainingMonths = oilTracker.getRemainingMonths(),
                         lightsOn = lightsOn,
                         onPlayDua = { playTravelDua() },
-                        onToggleLights = { lightsOn = !lightsOn },
+                        onToggleLights = {
+                            manualLightOverride = !lightsOn
+                        },
                         onOpenSettings = { showSettingsDialog = true }
                     )
                 }
@@ -217,6 +226,46 @@ class MainActivity : ComponentActivity() {
         tts?.stop()
         tts?.shutdown()
     }
+}
+
+private fun sendMediaKey(context: Context, keyCode: Int) {
+    try {
+        val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        audioManager.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
+        audioManager.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
+    } catch (_: Exception) { }
+}
+
+private fun openMapsApp(context: Context) {
+    try {
+        val mapIntent = Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0"))
+        mapIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(mapIntent)
+    } catch (_: Exception) {
+        try {
+            context.packageManager
+                .getLaunchIntentForPackage("com.google.android.apps.maps")
+                ?.let { context.startActivity(it) }
+        } catch (_: Exception) { }
+    }
+}
+
+private fun openBluetoothPhone(context: Context) {
+    try {
+        val dialIntent = Intent(Intent.ACTION_DIAL)
+        dialIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(dialIntent)
+    } catch (_: Exception) { }
+}
+
+private fun openMusicApp(context: Context) {
+    try {
+        val intent = Intent(Intent.ACTION_MAIN).apply {
+            addCategory(Intent.CATEGORY_APP_MUSIC)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+    } catch (_: Exception) { }
 }
 
 @Composable
@@ -453,16 +502,43 @@ fun XpanderPremiumDashboard(
         }
     }
 
+    // اكتشاف الفرامل مع تثبيت 1.5 ثانية لتظهر صورة xpander_drive_brake بوضوح
+    var prevSpeed by remember { mutableIntStateOf(speed) }
+    var brakeHoldActive by remember { mutableStateOf(false) }
+
+    LaunchedEffect(speed, isBraking) {
+        if (speed > 0 && (speed < prevSpeed || isBraking)) {
+            brakeHoldActive = true
+            delay(1500)
+            brakeHoldActive = false
+        }
+        prevSpeed = speed
+    }
+
+    val isCurrentlyBraking = brakeHoldActive || isBraking
+
     val drawableName = when {
         speed == 0 && lightsOn -> "xpander_parked_on"
         speed == 0 -> "xpander_parked_off"
-        isBraking -> "xpander_drive_brake"
+        isCurrentlyBraking -> "xpander_drive_brake"
         lightsOn -> "xpander_drive_on"
         else -> "xpander_drive_off"
     }
     val imageResId = remember(drawableName) {
         context.resources.getIdentifier(drawableName, "drawable", context.packageName)
     }
+
+    // لوحة الألوان النهارية (النور مقفول) والليلية (النور شغال)
+    val isDark = lightsOn
+    val bgTop = if (isDark) Color(0xFF0E2B44) else Color(0xFFEAF3FA)
+    val bgBottom = if (isDark) Color(0xFF050B12) else Color(0xFFCCE0F0)
+    val glassBg = if (isDark) Color(0x280D1F33) else Color(0xB8FFFFFF)
+    val glassBorder = if (isDark) Color(0x4080D8FF) else Color(0x88FFFFFF)
+    val primaryText = if (isDark) Color.White else Color(0xFF0B2239)
+    val secondaryText = if (isDark) Color(0xFFB3E5FC) else Color(0xFF3A5A78)
+    val accentColor = if (isDark) Color(0xFF4CE3FF) else Color(0xFF0077B6)
+    val iconMuted = if (isDark) Color.LightGray else Color(0xFF2D4A63)
+    val trackColor = if (isDark) Color(0x33FFFFFF) else Color(0x220B2239)
 
     val infiniteTransition = rememberInfiniteTransition(label = "flash")
     val flashAlpha by infiniteTransition.animateFloat(
@@ -476,7 +552,7 @@ fun XpanderPremiumDashboard(
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
             animation = tween(
-                durationMillis = if (speed > 0) (1400 - (speed.coerceIn(0, 120) * 8)).coerceAtLeast(300) else 5000,
+                durationMillis = if (speed > 0) (1100 - (speed.coerceIn(0, 140) * 6)).coerceAtLeast(220) else 5000,
                 easing = LinearEasing
             ),
             repeatMode = RepeatMode.Restart
@@ -484,44 +560,48 @@ fun XpanderPremiumDashboard(
         label = "road_phase"
     )
 
-    val accentCyan = Color(0xFF4CE3FF)
-    val speedColor = if (isOverspeed) Color(0xFFFF3B30).copy(alpha = flashAlpha) else accentCyan
-    val glassBg = Color(0x220D1F33)
-    val glassBorder = Color(0x3D80D8FF)
+    val speedColor = if (isOverspeed) Color(0xFFFF3B30).copy(alpha = flashAlpha) else accentColor
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(
                 Brush.radialGradient(
-                    colors = listOf(Color(0xFF0E2B44), Color(0xFF050B12)),
+                    colors = listOf(bgTop, bgBottom),
                     center = Offset(900f, 350f),
-                    radius = 950f
+                    radius = 1050f
                 )
             )
     ) {
-        // الإضاءة المحيطية + الشارع المتحرك مع السرعة
+        // الإضاءة المحيطية + الطريق الاحترافي ثلاثي الأبعاد
         Canvas(modifier = Modifier.fillMaxSize()) {
+            // هالة ضوئية خلف العربية
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(
-                        if (isOverspeed) Color(0x33FF3B30) else Color(0x334CE3FF),
+                        when {
+                            isOverspeed -> Color(0x33FF3B30)
+                            isDark -> Color(0x384CE3FF)
+                            else -> Color(0x44FFFFFF)
+                        },
                         Color.Transparent
                     )
                 ),
                 radius = size.height * 0.65f,
-                center = Offset(size.width * 0.72f, size.height * 0.55f)
+                center = Offset(size.width * 0.70f, size.height * 0.56f)
             )
 
+            // رسم الطريق الاحترافي وقت الحركة
             if (speed > 0) {
                 val vanishX = size.width * 0.70f
-                val vanishY = size.height * 0.34f
-                val roadLeftBottom = size.width * 0.34f
-                val roadRightBottom = size.width * 1.06f
+                val vanishY = size.height * 0.30f
+                val roadLeftBottom = size.width * 0.28f
+                val roadRightBottom = size.width * 1.12f
 
+                // أرضية الطريق (أسفلت بتدرج منظور واقعي)
                 val roadPath = Path().apply {
-                    moveTo(vanishX - 24f, vanishY)
-                    lineTo(vanishX + 24f, vanishY)
+                    moveTo(vanishX - 18f, vanishY)
+                    lineTo(vanishX + 18f, vanishY)
                     lineTo(roadRightBottom, size.height)
                     lineTo(roadLeftBottom, size.height)
                     close()
@@ -529,31 +609,96 @@ fun XpanderPremiumDashboard(
                 drawPath(
                     path = roadPath,
                     brush = Brush.verticalGradient(
-                        colors = listOf(Color.Transparent, Color(0x284CE3FF), Color(0x5506101B)),
+                        colors = if (isDark) {
+                            listOf(
+                                Color.Transparent,
+                                Color(0x5512263A),
+                                Color(0xCC0A1624),
+                                Color(0xEE050C14)
+                            )
+                        } else {
+                            listOf(
+                                Color.Transparent,
+                                Color(0x44566D82),
+                                Color(0x883D5166),
+                                Color(0xBB2C3E50)
+                            )
+                        },
                         startY = vanishY,
                         endY = size.height
                     )
                 )
 
-                val lineColor = if (isOverspeed) Color(0x88FF3B30) else Color(0x884CE3FF)
-                drawLine(lineColor, Offset(vanishX - 24f, vanishY), Offset(roadLeftBottom, size.height), strokeWidth = 4f)
-                drawLine(lineColor, Offset(vanishX + 24f, vanishY), Offset(roadRightBottom, size.height), strokeWidth = 4f)
+                // أكتاف الطريق الجانبية المضيئة (Glow + Core)
+                val edgeGlow = if (isOverspeed) Color(0x44FF3B30) else if (isDark) Color(0x444CE3FF) else Color(0x550077B6)
+                val edgeCore = if (isOverspeed) Color(0xFFFF3B30) else if (isDark) Color(0xFF4CE3FF) else Color(0xCCFFFFFF)
 
-                val dashes = 6
-                for (i in 0 until dashes) {
-                    val t1 = ((i.toFloat() / dashes) + roadPhase / dashes).coerceIn(0f, 1f)
-                    val t2 = (t1 + 0.08f).coerceIn(0f, 1f)
-                    val y1 = vanishY + (size.height - vanishY) * (t1 * t1)
-                    val y2 = vanishY + (size.height - vanishY) * (t2 * t2)
-                    val alpha = (t1 * 0.9f).coerceIn(0.1f, 0.85f)
+                drawLine(edgeGlow, Offset(vanishX - 18f, vanishY), Offset(roadLeftBottom, size.height), strokeWidth = 14f)
+                drawLine(edgeGlow, Offset(vanishX + 18f, vanishY), Offset(roadRightBottom, size.height), strokeWidth = 14f)
+                drawLine(edgeCore, Offset(vanishX - 18f, vanishY), Offset(roadLeftBottom, size.height), strokeWidth = 3f)
+                drawLine(edgeCore, Offset(vanishX + 18f, vanishY), Offset(roadRightBottom, size.height), strokeWidth = 3f)
+
+                // خطوط الحارات المتقطعة المتحركة (3 حارات احترافية)
+                val laneOffsets = listOf(-0.28f, 0.28f)
+                val dashes = 7
+                for (laneFactor in laneOffsets) {
+                    for (i in 0 until dashes) {
+                        val t1 = ((i.toFloat() / dashes) + roadPhase / dashes).coerceIn(0f, 1f)
+                        val t2 = (t1 + 0.065f).coerceIn(0f, 1f)
+                        val p1 = t1 * t1
+                        val p2 = t2 * t2
+                        val y1 = vanishY + (size.height - vanishY) * p1
+                        val y2 = vanishY + (size.height - vanishY) * p2
+                        val halfWidth1 = 18f + ((roadRightBottom - roadLeftBottom) / 2f - 18f) * p1
+                        val halfWidth2 = 18f + ((roadRightBottom - roadLeftBottom) / 2f - 18f) * p2
+                        val x1 = vanishX + halfWidth1 * laneFactor
+                        val x2 = vanishX + halfWidth2 * laneFactor
+                        val alpha = (p1 * 0.95f).coerceIn(0.05f, 0.85f)
+
+                        drawLine(
+                            color = (if (isDark) Color(0xFF9BEFFF) else Color.White).copy(alpha = alpha),
+                            start = Offset(x1, y1),
+                            end = Offset(x2, y2),
+                            strokeWidth = 1.5f + p1 * 5.5f,
+                            cap = StrokeCap.Round
+                        )
+                    }
+                }
+
+                // خطوط السرعة الخفيفة في الخلفية الجانبية
+                for (i in 0 until 4) {
+                    val t = ((i * 0.25f) + roadPhase * 0.25f) % 1f
+                    val sy = vanishY + (size.height - vanishY) * (t * t)
+                    val sxLeft = vanishX - 60f - (size.width * 0.35f) * t
+                    val sxRight = vanishX + 60f + (size.width * 0.35f) * t
+                    val speedAlpha = (t * 0.35f).coerceIn(0f, 0.35f)
+                    val speedLineColor = if (isDark) Color(0xFF4CE3FF) else Color(0xFF0077B6)
                     drawLine(
-                        color = Color(0xFFFFFFFF).copy(alpha = alpha),
-                        start = Offset(vanishX, y1),
-                        end = Offset(vanishX, y2),
-                        strokeWidth = 2f + t1 * 6f,
+                        color = speedLineColor.copy(alpha = speedAlpha),
+                        start = Offset(sxLeft, sy),
+                        end = Offset(sxLeft - 45f * t, sy + 20f * t),
+                        strokeWidth = 2f,
+                        cap = StrokeCap.Round
+                    )
+                    drawLine(
+                        color = speedLineColor.copy(alpha = speedAlpha),
+                        start = Offset(sxRight, sy),
+                        end = Offset(sxRight + 45f * t, sy + 20f * t),
+                        strokeWidth = 2f,
                         cap = StrokeCap.Round
                     )
                 }
+
+                // ظل ناعم تحت العربية عشان تبان راكبة على الأسفلت
+                drawOval(
+                    brush = Brush.radialGradient(
+                        colors = listOf(Color(0x99000000), Color.Transparent),
+                        center = Offset(size.width * 0.70f, size.height * 0.72f),
+                        radius = size.width * 0.16f
+                    ),
+                    topLeft = Offset(size.width * 0.56f, size.height * 0.68f),
+                    size = Size(size.width * 0.28f, size.height * 0.08f)
+                )
             }
         }
 
@@ -563,6 +708,7 @@ fun XpanderPremiumDashboard(
                 .padding(horizontal = 16.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.SpaceBetween
         ) {
+            // الشريط العلوي
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -575,19 +721,19 @@ fun XpanderPremiumDashboard(
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(24.dp))
-                            .background(Color(0x284CE3FF))
+                            .background(if (isDark) Color(0x284CE3FF) else Color(0x220077B6))
                             .border(1.dp, glassBorder, RoundedCornerShape(24.dp))
                             .clickable { onPlayDua() }
                             .padding(horizontal = 14.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Icon(Icons.Default.GraphicEq, contentDescription = null, tint = accentCyan, modifier = Modifier.size(18.dp))
-                        Text("دعاء السفر", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        Icon(Icons.Default.GraphicEq, contentDescription = null, tint = accentColor, modifier = Modifier.size(18.dp))
+                        Text("دعاء السفر", color = primaryText, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                     }
-                    Text("24°C", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                    Icon(Icons.Default.Wifi, contentDescription = null, tint = Color.LightGray, modifier = Modifier.size(18.dp))
-                    Icon(Icons.Default.Bluetooth, contentDescription = null, tint = Color.LightGray, modifier = Modifier.size(18.dp))
+                    Text("24°C", color = primaryText, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    Icon(Icons.Default.Wifi, contentDescription = null, tint = iconMuted, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Default.Bluetooth, contentDescription = null, tint = iconMuted, modifier = Modifier.size(18.dp))
                 }
 
                 Box(
@@ -601,8 +747,8 @@ fun XpanderPremiumDashboard(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Text(currentTime, color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
-                        Text(currentDate, color = Color(0xFFB3E5FC), fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                        Text(currentTime, color = primaryText, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+                        Text(currentDate, color = secondaryText, fontSize = 11.sp, fontWeight = FontWeight.Medium)
                     }
                 }
 
@@ -610,12 +756,13 @@ fun XpanderPremiumDashboard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text("XPANDER", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 2.sp)
-                    Icon(Icons.Default.VolumeUp, contentDescription = null, tint = Color.LightGray, modifier = Modifier.size(18.dp))
-                    Icon(Icons.Default.Notifications, contentDescription = null, tint = Color.LightGray, modifier = Modifier.size(18.dp))
+                    Text("XPANDER", color = primaryText, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 2.sp)
+                    Icon(Icons.Default.VolumeUp, contentDescription = null, tint = iconMuted, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Default.Notifications, contentDescription = null, tint = iconMuted, modifier = Modifier.size(18.dp))
                 }
             }
 
+            // المنطقة الوسطى
             Row(
                 modifier = Modifier
                     .weight(1f)
@@ -623,6 +770,7 @@ fun XpanderPremiumDashboard(
                     .padding(vertical = 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(14.dp)
             ) {
+                // الكروت الشمال
                 Column(
                     modifier = Modifier.weight(0.36f).fillMaxHeight(),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -634,11 +782,7 @@ fun XpanderPremiumDashboard(
                             .clip(RoundedCornerShape(18.dp))
                             .background(glassBg)
                             .border(1.dp, glassBorder, RoundedCornerShape(18.dp))
-                            .clickable {
-                                context.packageManager
-                                    .getLaunchIntentForPackage("com.google.android.apps.maps")
-                                    ?.let { context.startActivity(it) }
-                            }
+                            .clickable { openMapsApp(context) }
                             .padding(14.dp),
                         verticalArrangement = Arrangement.SpaceBetween
                     ) {
@@ -649,30 +793,31 @@ fun XpanderPremiumDashboard(
                             Box(
                                 modifier = Modifier
                                     .size(36.dp)
-                                    .background(Color(0x334CE3FF), RoundedCornerShape(10.dp)),
+                                    .background(accentColor.copy(alpha = 0.2f), RoundedCornerShape(10.dp)),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Icon(Icons.Default.Navigation, contentDescription = null, tint = accentCyan, modifier = Modifier.size(20.dp))
+                                Icon(Icons.Default.Navigation, contentDescription = null, tint = accentColor, modifier = Modifier.size(20.dp))
                             }
                             Column {
-                                Text("Google Maps", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                                Text("اضغط لفتح الخرائط والملاحة", color = Color(0xFFB3E5FC), fontSize = 11.sp)
+                                Text("Google Maps", color = primaryText, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                Text("اضغط لفتح الخرائط والملاحة", color = secondaryText, fontSize = 11.sp)
                             }
                         }
 
                         Canvas(modifier = Modifier.fillMaxWidth().weight(1f).padding(vertical = 6.dp)) {
-                            drawLine(Color(0x22FFFFFF), Offset(0f, size.height * 0.5f), Offset(size.width, size.height * 0.5f), 2f)
-                            drawLine(Color(0x22FFFFFF), Offset(size.width * 0.5f, 0f), Offset(size.width * 0.5f, size.height), 2f)
-                            drawLine(accentCyan, Offset(size.width * 0.2f, size.height * 0.9f), Offset(size.width * 0.5f, size.height * 0.5f), 6f, cap = StrokeCap.Round)
-                            drawLine(accentCyan, Offset(size.width * 0.5f, size.height * 0.5f), Offset(size.width * 0.8f, size.height * 0.2f), 6f, cap = StrokeCap.Round)
+                            val gridColor = if (isDark) Color(0x22FFFFFF) else Color(0x220B2239)
+                            drawLine(gridColor, Offset(0f, size.height * 0.5f), Offset(size.width, size.height * 0.5f), 2f)
+                            drawLine(gridColor, Offset(size.width * 0.5f, 0f), Offset(size.width * 0.5f, size.height), 2f)
+                            drawLine(accentColor, Offset(size.width * 0.2f, size.height * 0.9f), Offset(size.width * 0.5f, size.height * 0.5f), 6f, cap = StrokeCap.Round)
+                            drawLine(accentColor, Offset(size.width * 0.5f, size.height * 0.5f), Offset(size.width * 0.8f, size.height * 0.2f), 6f, cap = StrokeCap.Round)
                         }
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Text("GPS Active", color = accentCyan, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                            Text("ODO: $odometerKm km", color = Color.LightGray, fontSize = 11.sp)
+                            Text("GPS Active", color = accentColor, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            Text("ODO: $odometerKm km", color = secondaryText, fontSize = 11.sp)
                         }
                     }
 
@@ -683,6 +828,7 @@ fun XpanderPremiumDashboard(
                             .clip(RoundedCornerShape(18.dp))
                             .background(glassBg)
                             .border(1.dp, glassBorder, RoundedCornerShape(18.dp))
+                            .clickable { openMusicApp(context) }
                             .padding(14.dp),
                         verticalArrangement = Arrangement.SpaceBetween
                     ) {
@@ -693,14 +839,14 @@ fun XpanderPremiumDashboard(
                             Box(
                                 modifier = Modifier
                                     .size(38.dp)
-                                    .background(Color(0x33FFFFFF), RoundedCornerShape(10.dp)),
+                                    .background(accentColor.copy(alpha = 0.2f), RoundedCornerShape(10.dp)),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Icon(Icons.Default.MusicNote, contentDescription = null, tint = accentCyan, modifier = Modifier.size(22.dp))
+                                Icon(Icons.Default.MusicNote, contentDescription = null, tint = accentColor, modifier = Modifier.size(22.dp))
                             }
                             Column {
-                                Text("Media & Bluetooth", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                                Text("Ready to play", color = Color.LightGray, fontSize = 11.sp)
+                                Text("Media & Bluetooth", color = primaryText, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                                Text("اضغط للفتح أو تحكم من الأزرار", color = secondaryText, fontSize = 11.sp)
                             }
                         }
 
@@ -709,20 +855,33 @@ fun XpanderPremiumDashboard(
                             horizontalArrangement = Arrangement.SpaceEvenly,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(Icons.Default.SkipPrevious, contentDescription = null, tint = Color.White, modifier = Modifier.size(24.dp))
+                            IconButton(
+                                onClick = { sendMediaKey(context, KeyEvent.KEYCODE_MEDIA_PREVIOUS) },
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Icon(Icons.Default.SkipPrevious, contentDescription = null, tint = primaryText, modifier = Modifier.size(26.dp))
+                            }
                             Box(
                                 modifier = Modifier
-                                    .size(36.dp)
-                                    .background(Color.White, CircleShape),
+                                    .size(38.dp)
+                                    .clip(CircleShape)
+                                    .background(accentColor)
+                                    .clickable { sendMediaKey(context, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) },
                                 contentAlignment = Alignment.Center
                             ) {
-                                Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color(0xFF050B12), modifier = Modifier.size(22.dp))
+                                Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(24.dp))
                             }
-                            Icon(Icons.Default.SkipNext, contentDescription = null, tint = Color.White, modifier = Modifier.size(24.dp))
+                            IconButton(
+                                onClick = { sendMediaKey(context, KeyEvent.KEYCODE_MEDIA_NEXT) },
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Icon(Icons.Default.SkipNext, contentDescription = null, tint = primaryText, modifier = Modifier.size(26.dp))
+                            }
                         }
                     }
                 }
 
+                // المنطقة اليمين: عداد + العربية + الزيت
                 Box(modifier = Modifier.weight(0.64f).fillMaxHeight()) {
                     Column(
                         modifier = Modifier.align(Alignment.TopCenter),
@@ -737,7 +896,7 @@ fun XpanderPremiumDashboard(
                         ) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 Text("$speed", color = speedColor, fontSize = 48.sp, fontWeight = FontWeight.ExtraBold)
-                                Text("km/h", color = Color(0xFFB3E5FC), fontSize = 12.sp)
+                                Text("km/h", color = secondaryText, fontSize = 12.sp)
                             }
                         }
 
@@ -746,7 +905,7 @@ fun XpanderPremiumDashboard(
                             val arcTopLeft = Offset(10f, 4f)
                             val arcSize = Size(size.width - 20f, size.height * 2.5f)
                             drawArc(
-                                color = Color(0x33FFFFFF),
+                                color = trackColor,
                                 startAngle = 200f,
                                 sweepAngle = 140f,
                                 useCenter = false,
@@ -755,7 +914,7 @@ fun XpanderPremiumDashboard(
                                 style = Stroke(width = 10f, cap = StrokeCap.Round)
                             )
                             drawArc(
-                                color = if (isOverspeed) Color(0xFFFF3B30) else accentCyan,
+                                color = if (isOverspeed) Color(0xFFFF3B30) else accentColor,
                                 startAngle = 200f,
                                 sweepAngle = sweep,
                                 useCenter = false,
@@ -770,18 +929,27 @@ fun XpanderPremiumDashboard(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
                             .clip(RoundedCornerShape(12.dp))
-                            .background(if (isOverspeed) Color(0x88FF3B30) else glassBg)
+                            .background(if (isOverspeed) Color(0xCCFF3B30) else glassBg)
                             .border(1.dp, if (isOverspeed) Color(0xFFFF3B30) else glassBorder, RoundedCornerShape(12.dp))
                             .clickable { onOpenSettings() }
                             .padding(horizontal = 12.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
-                        Icon(Icons.Default.NotificationsActive, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
-                        Text("Alert: $speedLimit km/h", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Icon(
+                            Icons.Default.NotificationsActive,
+                            contentDescription = null,
+                            tint = if (isOverspeed) Color.White else primaryText,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            "Alert: $speedLimit km/h",
+                            color = if (isOverspeed) Color.White else primaryText,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
                     }
 
-                    // انتقال احترافي (Fade + Scale) عند الوقوف أو تشغيل/إطفاء النور
                     val targetScale by animateFloatAsState(
                         targetValue = if (speed == 0) 0.96f else 1.03f,
                         animationSpec = tween(durationMillis = 700, easing = FastOutSlowInEasing),
@@ -831,10 +999,15 @@ fun XpanderPremiumDashboard(
                     ) {
                         val stateText = when {
                             speed == 0 -> "PARKED / 0 km/h"
-                            isBraking -> "BRAKING / $speed km/h"
+                            isCurrentlyBraking -> "BRAKING / $speed km/h"
                             else -> "DRIVE / $speed km/h"
                         }
-                        Text(stateText, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            stateText,
+                            color = if (isCurrentlyBraking) Color(0xFFFF3B30) else primaryText,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
 
                     Column(
@@ -851,12 +1024,12 @@ fun XpanderPremiumDashboard(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Text("OIL SERVICE", color = accentCyan, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                            Text("${(remainingOilPercent * 100).toInt()}%", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                            Text("OIL SERVICE", color = accentColor, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                            Text("${(remainingOilPercent * 100).toInt()}%", color = primaryText, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                         }
                         Text(
                             text = "باقي: $remainingOilKm كم | $remainingMonths شهور",
-                            color = Color.White,
+                            color = primaryText,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -864,13 +1037,14 @@ fun XpanderPremiumDashboard(
                         LinearProgressIndicator(
                             progress = { remainingOilPercent },
                             modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(4.dp)),
-                            color = if (remainingOilPercent < 0.2f) Color(0xFFFF3B30) else accentCyan,
-                            trackColor = Color(0x33FFFFFF)
+                            color = if (remainingOilPercent < 0.2f) Color(0xFFFF3B30) else accentColor,
+                            trackColor = trackColor
                         )
                     }
                 }
             }
 
+            // الشريط السفلي (Dock)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -880,29 +1054,25 @@ fun XpanderPremiumDashboard(
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = {
-                    context.packageManager
-                        .getLaunchIntentForPackage("com.google.android.apps.maps")
-                        ?.let { context.startActivity(it) }
-                }, modifier = Modifier.size(32.dp)) {
-                    Icon(Icons.Default.Navigation, contentDescription = null, tint = accentCyan)
+                IconButton(onClick = { openMapsApp(context) }, modifier = Modifier.size(34.dp)) {
+                    Icon(Icons.Default.Navigation, contentDescription = "Maps", tint = accentColor)
                 }
-                IconButton(onClick = onPlayDua, modifier = Modifier.size(32.dp)) {
-                    Icon(Icons.Default.GraphicEq, contentDescription = null, tint = Color.White)
+                IconButton(onClick = { openBluetoothPhone(context) }, modifier = Modifier.size(34.dp)) {
+                    Icon(Icons.Default.PhoneInTalk, contentDescription = "Bluetooth Phone", tint = Color(0xFF00C853))
                 }
-                IconButton(onClick = onToggleLights, modifier = Modifier.size(32.dp)) {
+                IconButton(onClick = onToggleLights, modifier = Modifier.size(34.dp)) {
                     Icon(
-                        if (lightsOn) Icons.Default.LightMode else Icons.Default.DarkMode,
-                        contentDescription = null,
-                        tint = if (lightsOn) Color(0xFFFFD54F) else Color.White
+                        if (lightsOn) Icons.Default.DarkMode else Icons.Default.LightMode,
+                        contentDescription = "Auto Lights",
+                        tint = if (lightsOn) Color(0xFFFFD54F) else Color(0xFFF57C00)
                     )
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Icon(Icons.Default.Thermostat, contentDescription = null, tint = accentCyan, modifier = Modifier.size(18.dp))
-                    Text("OUTSIDE 24°C", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Icon(Icons.Default.Thermostat, contentDescription = null, tint = accentColor, modifier = Modifier.size(18.dp))
+                    Text("OUTSIDE 24°C", color = primaryText, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 }
-                IconButton(onClick = onOpenSettings, modifier = Modifier.size(32.dp)) {
-                    Icon(Icons.Default.Settings, contentDescription = null, tint = Color.White)
+                IconButton(onClick = onOpenSettings, modifier = Modifier.size(34.dp)) {
+                    Icon(Icons.Default.Settings, contentDescription = "Settings", tint = primaryText)
                 }
             }
         }
