@@ -10,18 +10,29 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -63,7 +74,6 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         oilTracker = OilTracker(this)
         refreshOilStats()
-
         initTtsAndPlayDua()
 
         speedManager = LocationSpeedManager(this) { speed, braking, distKm ->
@@ -101,19 +111,18 @@ class MainActivity : ComponentActivity() {
             AnimatedContent(
                 targetState = showSplash,
                 transitionSpec = {
-                    (fadeIn(tween(700)) + scaleIn(initialScale = 0.94f, animationSpec = tween(700))) togetherWith
-                        (fadeOut(tween(650)) + scaleOut(targetScale = 1.05f, animationSpec = tween(650)))
+                    fadeIn(tween(600)) togetherWith fadeOut(tween(600))
                 },
-                label = "splash_to_dashboard"
+                label = "splash"
             ) { splashVisible ->
                 if (splashVisible) {
                     WelcomeSplashScreen(
-                        durationSeconds = 5,
+                        durationSeconds = 50,
                         onReplayDua = { playTravelDua() },
                         onFinished = { showSplash = false }
                     )
                 } else {
-                    XpanderDashboard(
+                    XpanderPremiumDashboard(
                         speed = speedKmh.intValue,
                         isBraking = isBraking.value,
                         isOverspeed = isOverspeed,
@@ -122,7 +131,6 @@ class MainActivity : ComponentActivity() {
                         remainingOilKm = remainingOilKm.doubleValue.toInt(),
                         remainingOilPercent = remainingOilPercent.floatValue,
                         remainingMonths = oilTracker.getRemainingMonths(),
-                        isNightMode = isNightMode,
                         lightsOn = lightsOn,
                         onPlayDua = { playTravelDua() },
                         onToggleLights = { lightsOn = !lightsOn },
@@ -217,6 +225,7 @@ fun WelcomeSplashScreen(
     onFinished: () -> Unit
 ) {
     var secondsLeft by remember { mutableIntStateOf(durationSeconds) }
+    val progress = ((durationSeconds - secondsLeft).toFloat() / durationSeconds.coerceAtLeast(1)).coerceIn(0f, 1f)
 
     LaunchedEffect(Unit) {
         while (secondsLeft > 0) {
@@ -229,78 +238,192 @@ fun WelcomeSplashScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Brush.radialGradient(listOf(Color(0xFF13293D), Color(0xFF060B11))))
-            .padding(32.dp)
-    ) {
-        Column(
-            modifier = Modifier.align(Alignment.Center),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            Text(
-                text = "MITSUBISHI MOTORS",
-                color = Color(0xFF4CE3FF),
-                fontSize = 22.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 3.sp
-            )
-            Text(
-                text = "Welcome, Dr. Ahmed",
-                color = Color.White,
-                fontSize = 36.sp,
-                fontWeight = FontWeight.ExtraBold
-            )
-            Text(
-                text = "مرحباً د. أحمد",
-                color = Color(0xFFE0F4FF),
-                fontSize = 28.sp,
-                fontWeight = FontWeight.SemiBold
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            Card(
-                colors = CardDefaults.cardColors(containerColor = Color(0x24FFFFFF)),
-                shape = RoundedCornerShape(20.dp)
-            ) {
-                Text(
-                    text = TRAVEL_DUA_TEXT,
-                    color = Color.White,
-                    fontSize = 21.sp,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 16.dp)
+            .background(
+                Brush.linearGradient(
+                    colors = listOf(Color(0xFF0A121C), Color(0xFF132232), Color(0xFF060B11)),
+                    start = Offset(0f, 0f),
+                    end = Offset(1200f, 800f)
                 )
-            }
+            )
+            .clickable { onFinished() }
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(Color(0x384CE3FF), Color.Transparent),
+                    radius = size.width * 0.45f
+                ),
+                center = Offset(size.width * 0.5f, size.height * 0.34f)
+            )
+            drawLine(
+                brush = Brush.linearGradient(
+                    colors = listOf(Color.Transparent, Color(0x334CE3FF), Color.Transparent)
+                ),
+                start = Offset(0f, size.height * 0.72f),
+                end = Offset(size.width, size.height * 0.15f),
+                strokeWidth = 90f
+            )
+            drawLine(
+                brush = Brush.linearGradient(
+                    colors = listOf(Color.Transparent, Color(0x224CE3FF), Color.Transparent)
+                ),
+                start = Offset(size.width * 0.1f, size.height),
+                end = Offset(size.width * 0.9f, 0f),
+                strokeWidth = 45f
+            )
         }
 
-        Row(
-            modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+        Column(
+            modifier = Modifier
+                .align(Alignment.Center)
+                .offset(y = (-22).dp),
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            TextButton(onClick = onReplayDua) {
-                Text("إعادة دعاء السفر", color = Color(0xFF4CE3FF), fontSize = 16.sp)
+            Canvas(modifier = Modifier.size(width = 160.dp, height = 130.dp)) {
+                val cx = size.width / 2f
+                val cy = size.height * 0.58f
+                val h = size.height * 0.48f
+                val w = size.width * 0.22f
+
+                val topDiamond = Path().apply {
+                    moveTo(cx, cy - h * 1.15f)
+                    lineTo(cx + w, cy - h * 0.55f)
+                    lineTo(cx, cy)
+                    lineTo(cx - w, cy - h * 0.55f)
+                    close()
+                }
+                val rightDiamond = Path().apply {
+                    moveTo(cx, cy)
+                    lineTo(cx + w * 1.15f, cy)
+                    lineTo(cx + w * 2.15f, cy + h * 0.62f)
+                    lineTo(cx + w, cy + h * 0.62f)
+                    close()
+                }
+                val leftDiamond = Path().apply {
+                    moveTo(cx, cy)
+                    lineTo(cx - w * 1.15f, cy)
+                    lineTo(cx - w * 2.15f, cy + h * 0.62f)
+                    lineTo(cx - w, cy + h * 0.62f)
+                    close()
+                }
+
+                val metalBrush = Brush.linearGradient(
+                    colors = listOf(Color(0xFFFFFFFF), Color(0xFFB8C7D6), Color(0xFFE3EDF7))
+                )
+                drawPath(topDiamond, brush = metalBrush)
+                drawPath(rightDiamond, brush = metalBrush)
+                drawPath(leftDiamond, brush = metalBrush)
             }
-            Text("جاري الدخول خلال ${secondsLeft}ث", color = Color.LightGray, fontSize = 15.sp)
-            Button(
-                onClick = onFinished,
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF4CE3FF)),
-                shape = RoundedCornerShape(16.dp)
+
+            Spacer(modifier = Modifier.height(4.dp))
+
+            Text(
+                text = "MITSUBISHI MOTORS",
+                color = Color.White,
+                fontSize = 26.sp,
+                fontWeight = FontWeight.ExtraBold,
+                letterSpacing = 2.5.sp
+            )
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Box(
+                modifier = Modifier
+                    .width(260.dp)
+                    .height(1.dp)
+                    .background(
+                        Brush.horizontalGradient(
+                            listOf(Color.Transparent, Color(0x664CE3FF), Color.Transparent)
+                        )
+                    )
+            )
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            Text(
+                text = "Welcome, Dr. Ahmed",
+                color = Color(0xFF9BEFFF),
+                fontSize = 34.sp,
+                fontWeight = FontWeight.Bold
+            )
+
+            Text(
+                text = "مرحباً د. أحمد",
+                color = Color.White,
+                fontSize = 30.sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
+
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .background(Color(0xCC0D1824))
+                .border(1.dp, Color(0x28FFFFFF))
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                Text("دخول", color = Color(0xFF060B11), fontWeight = FontWeight.Bold)
+                Row(
+                    modifier = Modifier.clickable { onReplayDua() },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text(
+                            text = "جاري تشغيل دعاء السفر...",
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "Playing Travel Dua... (${secondsLeft}s)",
+                            color = Color(0xFFB3E5FC),
+                            fontSize = 11.sp
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.Default.GraphicEq,
+                        contentDescription = null,
+                        tint = Color(0xFF4CE3FF),
+                        modifier = Modifier.size(28.dp)
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .width(1.dp)
+                        .height(34.dp)
+                        .background(Color(0x44FFFFFF))
+                )
+
+                Text(
+                    text = TRAVEL_DUA_TEXT,
+                    color = Color(0xFFFFE6B8),
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.weight(1f)
+                )
             }
+
+            LinearProgressIndicator(
+                progress = { progress },
+                modifier = Modifier.fillMaxWidth().height(3.dp),
+                color = Color(0xFF4CE3FF),
+                trackColor = Color(0x22FFFFFF)
+            )
         }
     }
 }
 
-private enum class CarVisualState {
-    PARKED_OFF,
-    PARKED_ON,
-    DRIVE_OFF,
-    DRIVE_ON,
-    DRIVE_BRAKE
-}
-
 @Composable
-fun XpanderDashboard(
+fun XpanderPremiumDashboard(
     speed: Int,
     isBraking: Boolean,
     isOverspeed: Boolean,
@@ -309,15 +432,14 @@ fun XpanderDashboard(
     remainingOilKm: Int,
     remainingOilPercent: Float,
     remainingMonths: Int,
-    isNightMode: Boolean,
     lightsOn: Boolean,
     onPlayDua: () -> Unit,
     onToggleLights: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
     val context = LocalContext.current
-    var currentTime by remember { mutableStateOf("") }
-    var currentDate by remember { mutableStateOf("") }
+    var currentTime by remember { mutableStateOf("08:00 PM") }
+    var currentDate by remember { mutableStateOf("SAT, 26 DEC") }
 
     LaunchedEffect(Unit) {
         val timeFmt = SimpleDateFormat("hh:mm a", Locale.ENGLISH)
@@ -330,22 +452,13 @@ fun XpanderDashboard(
         }
     }
 
-    val carState = when {
-        speed == 0 && lightsOn -> CarVisualState.PARKED_ON
-        speed == 0 -> CarVisualState.PARKED_OFF
-        isBraking -> CarVisualState.DRIVE_BRAKE
-        lightsOn -> CarVisualState.DRIVE_ON
-        else -> CarVisualState.DRIVE_OFF
+    val drawableName = when {
+        speed == 0 && lightsOn -> "xpander_parked_on"
+        speed == 0 -> "xpander_parked_off"
+        isBraking -> "xpander_drive_brake"
+        lightsOn -> "xpander_drive_on"
+        else -> "xpander_drive_off"
     }
-
-    val drawableName = when (carState) {
-        CarVisualState.PARKED_OFF -> "xpander_parked_off"
-        CarVisualState.PARKED_ON -> "xpander_parked_on"
-        CarVisualState.DRIVE_OFF -> "xpander_drive_off"
-        CarVisualState.DRIVE_ON -> "xpander_drive_on"
-        CarVisualState.DRIVE_BRAKE -> "xpander_drive_brake"
-    }
-
     val imageResId = remember(drawableName) {
         context.resources.getIdentifier(drawableName, "drawable", context.packageName)
     }
@@ -353,228 +466,360 @@ fun XpanderDashboard(
     val infiniteTransition = rememberInfiniteTransition(label = "flash")
     val flashAlpha by infiniteTransition.animateFloat(
         initialValue = 1f,
-        targetValue = if (isOverspeed) 0.2f else 1f,
-        animationSpec = infiniteRepeatable(tween(350), RepeatMode.Reverse),
+        targetValue = if (isOverspeed) 0.25f else 1f,
+        animationSpec = infiniteRepeatable(tween(320), RepeatMode.Reverse),
         label = "alpha"
     )
-    val speedColor = if (isOverspeed) Color(0xFFFF2A2A).copy(alpha = flashAlpha) else Color(0xFF4CE3FF)
+    val accentCyan = Color(0xFF4CE3FF)
+    val speedColor = if (isOverspeed) Color(0xFFFF3B30).copy(alpha = flashAlpha) else accentCyan
 
-    val bgColors = when {
-        speed == 0 -> listOf(Color(0xFF0A111A), Color(0xFF101F2E))
-        isNightMode -> listOf(Color(0xFF060B12), Color(0xFF102236))
-        else -> listOf(Color(0xFF1F3852), Color(0xFF395D80))
-    }
+    val glassBg = Color(0x220D1F33)
+    val glassBorder = Color(0x3D80D8FF)
 
-    Column(
+    Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Brush.verticalGradient(bgColors))
-            .padding(horizontal = 18.dp, vertical = 12.dp)
+            .background(
+                Brush.radialGradient(
+                    colors = listOf(Color(0xFF0E2B44), Color(0xFF050B12)),
+                    center = Offset(900f, 350f),
+                    radius = 950f
+                )
+            )
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Button(
-                    onClick = onPlayDua,
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0x334CE3FF)),
-                    shape = RoundedCornerShape(24.dp)
-                ) {
-                    Text("دعاء السفر", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                }
-                Text("24°C", color = Color.LightGray, fontSize = 16.sp)
-            }
-
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(currentTime, color = Color.White, fontSize = 32.sp, fontWeight = FontWeight.Bold)
-                Text(currentDate, color = Color.LightGray, fontSize = 12.sp)
-            }
-
-            Text("XPANDER", color = Color(0xFF4CE3FF), fontSize = 18.sp, fontWeight = FontWeight.Bold)
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        if (isOverspeed) Color(0x33FF3B30) else Color(0x334CE3FF),
+                        Color.Transparent
+                    )
+                ),
+                radius = size.height * 0.65f,
+                center = Offset(size.width * 0.72f, size.height * 0.55f)
+            )
         }
 
-        Spacer(modifier = Modifier.height(10.dp))
-
-        Row(
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(16.dp)
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.SpaceBetween
         ) {
-            Column(
-                modifier = Modifier.weight(0.42f),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Card(
-                    modifier = Modifier
-                        .weight(1.2f)
-                        .fillMaxWidth()
-                        .clickable {
-                            context.packageManager
-                                .getLaunchIntentForPackage("com.google.android.apps.maps")
-                                ?.let { context.startActivity(it) }
-                        },
-                    colors = CardDefaults.cardColors(containerColor = Color(0x28FFFFFF)),
-                    shape = RoundedCornerShape(16.dp)
-                ) {
-                    Box(Modifier.fillMaxSize().padding(16.dp), contentAlignment = Alignment.Center) {
-                        Text("خرائط GPS (اضغط للفتح)", color = Color.White, fontSize = 18.sp)
-                    }
-                }
-
-                Card(
-                    modifier = Modifier.weight(0.8f).fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = Color(0x28FFFFFF)),
-                    shape = RoundedCornerShape(16.dp)
-                ) {
-                    Box(Modifier.fillMaxSize().padding(16.dp), contentAlignment = Alignment.Center) {
-                        Text("مشغل الموسيقى والبلوتوث", color = Color.White, fontSize = 16.sp)
-                    }
-                }
-            }
-
-            Column(
-                modifier = Modifier.weight(0.58f),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.SpaceBetween
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.Top
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Box(
+                    Row(
                         modifier = Modifier
-                            .background(Color(0x33000000), RoundedCornerShape(18.dp))
-                            .padding(horizontal = 28.dp, vertical = 6.dp),
-                        contentAlignment = Alignment.Center
+                            .clip(RoundedCornerShape(24.dp))
+                            .background(Color(0x284CE3FF))
+                            .border(1.dp, glassBorder, RoundedCornerShape(24.dp))
+                            .clickable { onPlayDua() }
+                            .padding(horizontal = 14.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text("$speed", color = speedColor, fontSize = 54.sp, fontWeight = FontWeight.ExtraBold)
-                            Text("km/h", color = Color.LightGray, fontSize = 14.sp)
-                        }
+                        Icon(Icons.Default.GraphicEq, contentDescription = null, tint = accentCyan, modifier = Modifier.size(18.dp))
+                        Text("دعاء السفر", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                     }
-
-                    Card(
-                        modifier = Modifier.clickable { onOpenSettings() },
-                        colors = CardDefaults.cardColors(
-                            containerColor = if (isOverspeed) Color(0x66FF2A2A) else Color(0x28FFFFFF)
-                        ),
-                        shape = RoundedCornerShape(14.dp)
-                    ) {
-                        Text(
-                            text = "Speed Alert: $speedLimit km/h",
-                            color = Color.White,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
-                        )
-                    }
+                    Text("24°C", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                    Icon(Icons.Default.Wifi, contentDescription = null, tint = Color.LightGray, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Default.Bluetooth, contentDescription = null, tint = Color.LightGray, modifier = Modifier.size(18.dp))
                 }
 
                 Box(
                     modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .clickable { onToggleLights() },
+                        .background(glassBg, RoundedCornerShape(20.dp))
+                        .border(1.dp, glassBorder, RoundedCornerShape(20.dp))
+                        .padding(horizontal = 24.dp, vertical = 4.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Crossfade(
-                        targetState = imageResId,
-                        animationSpec = tween(500),
-                        label = "car_state"
-                    ) { resId ->
-                        val carScale by animateFloatAsState(
-                            targetValue = if (speed > 0) 1.04f else 0.98f,
-                            animationSpec = tween(500),
-                            label = "car_scale"
-                        )
-                        if (resId != 0) {
-                            Image(
-                                painter = painterResource(id = resId),
-                                contentDescription = "Xpander",
-                                modifier = Modifier.fillMaxSize().scale(carScale).padding(4.dp)
-                            )
-                        } else {
-                            val label = when (carState) {
-                                CarVisualState.PARKED_ON -> "وضع الوقوف (النور شغال)"
-                                CarVisualState.PARKED_OFF -> "وضع الوقوف (النور مطفي)"
-                                CarVisualState.DRIVE_BRAKE -> "حركة - فرامل منورة!"
-                                CarVisualState.DRIVE_ON -> "حركة (نور شغال)"
-                                CarVisualState.DRIVE_OFF -> "حركة (نور مطفي)"
-                            }
-                            Text(label, color = Color(0xFF4CE3FF), fontSize = 18.sp)
-                        }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(currentTime, color = Color.White, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+                        Text(currentDate, color = Color(0xFFB3E5FC), fontSize = 11.sp, fontWeight = FontWeight.Medium)
                     }
                 }
 
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.Bottom
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Card(
-                        colors = CardDefaults.cardColors(containerColor = Color(0x33000000)),
-                        shape = RoundedCornerShape(12.dp)
+                    Text("XPANDER", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 2.sp)
+                    Icon(Icons.Default.VolumeUp, contentDescription = null, tint = Color.LightGray, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Default.Notifications, contentDescription = null, tint = Color.LightGray, modifier = Modifier.size(18.dp))
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Column(
+                    modifier = Modifier.weight(0.36f).fillMaxHeight(),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1.25f)
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(glassBg)
+                            .border(1.dp, glassBorder, RoundedCornerShape(18.dp))
+                            .clickable {
+                                context.packageManager
+                                    .getLaunchIntentForPackage("com.google.android.apps.maps")
+                                    ?.let { context.startActivity(it) }
+                            }
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .background(Color(0x334CE3FF), RoundedCornerShape(10.dp)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Default.Navigation, contentDescription = null, tint = accentCyan, modifier = Modifier.size(20.dp))
+                            }
+                            Column {
+                                Text("Google Maps", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                Text("اضغط لفتح الخرائط والملاحة", color = Color(0xFFB3E5FC), fontSize = 11.sp)
+                            }
+                        }
+
+                        Canvas(modifier = Modifier.fillMaxWidth().weight(1f).padding(vertical = 6.dp)) {
+                            drawLine(Color(0x22FFFFFF), Offset(0f, size.height * 0.5f), Offset(size.width, size.height * 0.5f), 2f)
+                            drawLine(Color(0x22FFFFFF), Offset(size.width * 0.5f, 0f), Offset(size.width * 0.5f, size.height), 2f)
+                            drawLine(accentCyan, Offset(size.width * 0.2f, size.height * 0.9f), Offset(size.width * 0.5f, size.height * 0.5f), 6f, cap = StrokeCap.Round)
+                            drawLine(accentCyan, Offset(size.width * 0.5f, size.height * 0.5f), Offset(size.width * 0.8f, size.height * 0.2f), 6f, cap = StrokeCap.Round)
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("GPS Active", color = accentCyan, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            Text("ODO: $odometerKm km", color = Color.LightGray, fontSize = 11.sp)
+                        }
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .weight(0.75f)
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(glassBg)
+                            .border(1.dp, glassBorder, RoundedCornerShape(18.dp))
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .background(Color(0x33FFFFFF), RoundedCornerShape(10.dp)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Default.MusicNote, contentDescription = null, tint = accentCyan, modifier = Modifier.size(22.dp))
+                            }
+                            Column {
+                                Text("Media & Bluetooth", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                                Text("Ready to play", color = Color.LightGray, fontSize = 11.sp)
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceEvenly,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Default.SkipPrevious, contentDescription = null, tint = Color.White, modifier = Modifier.size(24.dp))
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .background(Color.White, CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color(0xFF050B12), modifier = Modifier.size(22.dp))
+                            }
+                            Icon(Icons.Default.SkipNext, contentDescription = null, tint = Color.White, modifier = Modifier.size(24.dp))
+                        }
+                    }
+                }
+
+                Box(modifier = Modifier.weight(0.64f).fillMaxHeight()) {
+                    Column(
+                        modifier = Modifier.align(Alignment.TopCenter),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .background(glassBg, RoundedCornerShape(16.dp))
+                                .border(1.dp, glassBorder, RoundedCornerShape(16.dp))
+                                .padding(horizontal = 26.dp, vertical = 2.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text("$speed", color = speedColor, fontSize = 48.sp, fontWeight = FontWeight.ExtraBold)
+                                Text("km/h", color = Color(0xFFB3E5FC), fontSize = 12.sp)
+                            }
+                        }
+
+                        val sweep = (speed.coerceIn(0, 180) / 180f) * 140f
+                        Canvas(modifier = Modifier.width(240.dp).height(34.dp)) {
+                            val arcTopLeft = Offset(10f, 4f)
+                            val arcSize = Size(size.width - 20f, size.height * 2.5f)
+                            drawArc(
+                                color = Color(0x33FFFFFF),
+                                startAngle = 200f,
+                                sweepAngle = 140f,
+                                useCenter = false,
+                                topLeft = arcTopLeft,
+                                size = arcSize,
+                                style = Stroke(width = 10f, cap = StrokeCap.Round)
+                            )
+                            drawArc(
+                                color = if (isOverspeed) Color(0xFFFF3B30) else accentCyan,
+                                startAngle = 200f,
+                                sweepAngle = sweep,
+                                useCenter = false,
+                                topLeft = arcTopLeft,
+                                size = arcSize,
+                                style = Stroke(width = 10f, cap = StrokeCap.Round)
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (isOverspeed) Color(0x88FF3B30) else glassBg)
+                            .border(1.dp, if (isOverspeed) Color(0xFFFF3B30) else glassBorder, RoundedCornerShape(12.dp))
+                            .clickable { onOpenSettings() }
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(Icons.Default.NotificationsActive, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+                        Text("Alert: $speedLimit km/h", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+
+                    if (imageResId != 0) {
+                        Image(
+                            painter = painterResource(id = imageResId),
+                            contentDescription = "Xpander",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .fillMaxWidth(0.95f)
+                                .fillMaxHeight(0.75f)
+                                .offset(y = 26.dp)
+                                .clickable { onToggleLights() }
+                        )
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .background(glassBg, RoundedCornerShape(12.dp))
+                            .border(1.dp, glassBorder, RoundedCornerShape(12.dp))
+                            .padding(horizontal = 14.dp, vertical = 8.dp)
                     ) {
                         val stateText = when {
                             speed == 0 -> "PARKED / 0 km/h"
                             isBraking -> "BRAKING / $speed km/h"
                             else -> "DRIVE / $speed km/h"
                         }
-                        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
-                            Text(stateText, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                            Text("ODO: $odometerKm km", color = Color(0xFF4CE3FF), fontSize = 12.sp)
-                        }
+                        Text(stateText, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
 
-                    Card(
-                        modifier = Modifier.clickable { onOpenSettings() }.width(230.dp),
-                        colors = CardDefaults.cardColors(containerColor = Color(0x334CE3FF)),
-                        shape = RoundedCornerShape(14.dp)
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .width(210.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(glassBg)
+                            .border(1.dp, glassBorder, RoundedCornerShape(14.dp))
+                            .clickable { onOpenSettings() }
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
                     ) {
-                        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
-                            Text(
-                                text = "OIL SERVICE • ${(remainingOilPercent * 100).toInt()}%",
-                                color = Color(0xFF4CE3FF),
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = "باقي: $remainingOilKm كم | $remainingMonths شهور",
-                                color = Color.White,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            LinearProgressIndicator(
-                                progress = { remainingOilPercent },
-                                modifier = Modifier.fillMaxWidth().height(6.dp),
-                                color = if (remainingOilPercent < 0.2f) Color.Red else Color(0xFF4CE3FF),
-                                trackColor = Color(0x33FFFFFF)
-                            )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("OIL SERVICE", color = accentCyan, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                            Text("${(remainingOilPercent * 100).toInt()}%", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                         }
+                        Text(
+                            text = "باقي: $remainingOilKm كم | $remainingMonths شهور",
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        LinearProgressIndicator(
+                            progress = { remainingOilPercent },
+                            modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(4.dp)),
+                            color = if (remainingOilPercent < 0.2f) Color(0xFFFF3B30) else accentCyan,
+                            trackColor = Color(0x33FFFFFF)
+                        )
                     }
                 }
             }
-        }
 
-        Spacer(modifier = Modifier.height(8.dp))
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(Color(0x28FFFFFF), RoundedCornerShape(24.dp))
-                .padding(vertical = 6.dp, horizontal = 20.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            TextButton(onClick = onToggleLights) {
-                Text(if (lightsOn) "إطفاء النور" else "تشغيل النور", color = Color.White)
-            }
-            Text("OUTSIDE TEMP 24°C", color = Color(0xFF4CE3FF), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-            TextButton(onClick = onOpenSettings) {
-                Text("الإعدادات", color = Color.White)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(glassBg, RoundedCornerShape(22.dp))
+                    .border(1.dp, glassBorder, RoundedCornerShape(22.dp))
+                    .padding(horizontal = 24.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = {
+                    context.packageManager
+                        .getLaunchIntentForPackage("com.google.android.apps.maps")
+                        ?.let { context.startActivity(it) }
+                }, modifier = Modifier.size(32.dp)) {
+                    Icon(Icons.Default.Navigation, contentDescription = null, tint = accentCyan)
+                }
+                IconButton(onClick = onPlayDua, modifier = Modifier.size(32.dp)) {
+                    Icon(Icons.Default.GraphicEq, contentDescription = null, tint = Color.White)
+                }
+                IconButton(onClick = onToggleLights, modifier = Modifier.size(32.dp)) {
+                    Icon(
+                        if (lightsOn) Icons.Default.LightMode else Icons.Default.DarkMode,
+                        contentDescription = null,
+                        tint = if (lightsOn) Color(0xFFFFD54F) else Color.White
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Icon(Icons.Default.Thermostat, contentDescription = null, tint = accentCyan, modifier = Modifier.size(18.dp))
+                    Text("OUTSIDE 24°C", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+                IconButton(onClick = onOpenSettings, modifier = Modifier.size(32.dp)) {
+                    Icon(Icons.Default.Settings, contentDescription = null, tint = Color.White)
+                }
             }
         }
     }
@@ -600,30 +845,20 @@ fun FullSettingsDialog(
         title = { Text("إعدادات التنبيه والزيت") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = "Speed Limit Alert: ${speedLimit.toInt()} km/h",
-                    fontWeight = FontWeight.Bold
-                )
-                Slider(
-                    value = speedLimit,
-                    onValueChange = { speedLimit = it },
-                    valueRange = 40f..180f
-                )
-
+                Text("Speed Limit Alert: ${speedLimit.toInt()} km/h", fontWeight = FontWeight.Bold)
+                Slider(value = speedLimit, onValueChange = { speedLimit = it }, valueRange = 40f..180f)
                 OutlinedTextField(
                     value = odoInput,
                     onValueChange = { odoInput = it.filter { c -> c.isDigit() } },
                     label = { Text("عداد الكيلومترات الحالي (ODO كم)") },
                     singleLine = true
                 )
-
                 OutlinedTextField(
                     value = intervalInput,
                     onValueChange = { intervalInput = it.filter { c -> c.isDigit() } },
                     label = { Text("مسافة غيار الزيت (كم)") },
                     singleLine = true
                 )
-
                 OutlinedTextField(
                     value = monthsInput,
                     onValueChange = { monthsInput = it.filter { c -> c.isDigit() } },
@@ -640,9 +875,7 @@ fun FullSettingsDialog(
                     intervalInput.toIntOrNull() ?: currentIntervalKm,
                     monthsInput.toIntOrNull() ?: currentMonths
                 )
-            }) {
-                Text("حفظ")
-            }
+            }) { Text("حفظ") }
         },
         dismissButton = {
             Row {
@@ -651,12 +884,8 @@ fun FullSettingsDialog(
                         intervalInput.toIntOrNull() ?: currentIntervalKm,
                         monthsInput.toIntOrNull() ?: currentMonths
                     )
-                }) {
-                    Text("تم غيار الزيت")
-                }
-                TextButton(onClick = onDismiss) {
-                    Text("إلغاء")
-                }
+                }) { Text("تم غيار الزيت") }
+                TextButton(onClick = onDismiss) { Text("إلغاء") }
             }
         }
     )
