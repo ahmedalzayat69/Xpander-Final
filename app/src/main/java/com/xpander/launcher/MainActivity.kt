@@ -2,13 +2,18 @@ package com.xpander.launcher
 
 import android.Manifest
 import android.content.BroadcastReceiver
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.media.AudioManager
+import android.media.MediaMetadata
 import android.media.MediaPlayer
+import android.media.session.MediaController
+import android.media.session.MediaSessionManager
+import android.media.session.PlaybackState
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -25,6 +30,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -47,8 +53,10 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -64,6 +72,8 @@ import androidx.core.graphics.drawable.toBitmap
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.*
+import kotlin.math.PI
+import kotlin.math.sin
 
 private const val TRAVEL_DUA_TEXT =
     "الله أكبر، الله أكبر، الله أكبر، سبحان الذي سخر لنا هذا وما كنا له مقرنين، وإنا إلى ربنا لمنقلبون"
@@ -77,6 +87,7 @@ data class AppInfo(
 class MainActivity : ComponentActivity() {
 
     private lateinit var oilTracker: OilTracker
+    private lateinit var audioManager: AudioManager
     private var duaPlayer: MediaPlayer? = null
     private var gongPlayer: MediaPlayer? = null
     private var tts: TextToSpeech? = null
@@ -90,11 +101,14 @@ class MainActivity : ComponentActivity() {
     private val remainingOilPercent = mutableFloatStateOf(1f)
     private var speedManager: LocationSpeedManager? = null
 
-    private val trackTitle = mutableStateOf("No Track Playing")
-    private val trackArtist = mutableStateOf("Media & Bluetooth")
+    private val trackTitle = mutableStateOf("Samsung Music / Media")
+    private val trackArtist = mutableStateOf("Tap to open player")
     private val isPlayingMusic = mutableStateOf(false)
     private val trackDurationMs = mutableLongStateOf(240_000L)
     private val trackPositionMs = mutableLongStateOf(0L)
+
+    private val volumePercent = mutableFloatStateOf(0.6f)
+    private val isMuted = mutableStateOf(false)
 
     private val mediaReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -123,10 +137,14 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        syncVolumeFromSystem()
+
         oilTracker = OilTracker(this)
         refreshOilStats()
         initTtsAndPlayDua()
         registerMediaReceivers()
+        tryReadActiveMediaSession()
 
         speedManager = LocationSpeedManager(this) { speed, braking, distKm ->
             speedKmh.intValue = speed
@@ -149,6 +167,7 @@ class MainActivity : ComponentActivity() {
             var androidAutoPkg by remember { mutableStateOf(prefs.getString("android_auto_pkg", "") ?: "") }
             var showSettingsDialog by remember { mutableStateOf(false) }
             var showAppsDialog by remember { mutableStateOf(false) }
+            var showVolumeDialog by remember { mutableStateOf(false) }
             var pickModeForAndroidAuto by remember { mutableStateOf(false) }
 
             val configuration = LocalConfiguration.current
@@ -159,6 +178,7 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(isPlayingMusic.value, trackDurationMs.longValue) {
                 while (isPlayingMusic.value) {
                     delay(1000)
+                    tryReadActiveMediaSession()
                     val next = trackPositionMs.longValue + 1000L
                     trackPositionMs.longValue = if (trackDurationMs.longValue > 0 && next >= trackDurationMs.longValue) 0L else next
                 }
@@ -196,12 +216,18 @@ class MainActivity : ComponentActivity() {
                         remainingOilPercent = remainingOilPercent.floatValue,
                         remainingMonths = oilTracker.getRemainingMonths(),
                         lightsOn = lightsOn,
+                        volumePercent = volumePercent.floatValue,
+                        isMuted = isMuted.value,
                         trackTitle = trackTitle.value,
                         trackArtist = trackArtist.value,
                         isPlayingMusic = isPlayingMusic.value,
                         trackProgress = if (trackDurationMs.longValue > 0) {
                             (trackPositionMs.longValue.toFloat() / trackDurationMs.longValue.toFloat()).coerceIn(0f, 1f)
                         } else 0f,
+                        onAdjustVolumeDelta = { delta ->
+                            setVolumeDelta(delta)
+                        },
+                        onSpeakerClick = { showVolumeDialog = true },
                         onTogglePlayPause = {
                             sendMediaKey(this@MainActivity, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
                             isPlayingMusic.value = !isPlayingMusic.value
@@ -237,6 +263,16 @@ class MainActivity : ComponentActivity() {
                         }
                     )
                 }
+            }
+
+            if (showVolumeDialog) {
+                VolumeControlDialog(
+                    volumePercent = volumePercent.floatValue,
+                    isMuted = isMuted.value,
+                    onVolumeChange = { setVolumePercent(it) },
+                    onToggleMute = { toggleMute() },
+                    onDismiss = { showVolumeDialog = false }
+                )
             }
 
             if (showAppsDialog) {
@@ -288,6 +324,78 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    private fun syncVolumeFromSystem() {
+        val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        val curVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+        volumePercent.floatValue = (curVol.toFloat() / maxVol.toFloat()).coerceIn(0f, 1f)
+        isMuted.value = curVol == 0
+    }
+
+    private fun setVolumeDelta(delta: Float) {
+        val next = (volumePercent.floatValue + delta).coerceIn(0f, 1f)
+        setVolumePercent(next)
+    }
+
+    private fun setVolumePercent(value: Float) {
+        val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        val target = (value * maxVol).toInt().coerceIn(0, maxVol)
+        audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0)
+        volumePercent.floatValue = value.coerceIn(0f, 1f)
+        isMuted.value = target == 0
+    }
+
+    private fun toggleMute() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            val nextMute = !isMuted.value
+            audioManager.adjustStreamVolume(
+                AudioManager.STREAM_MUSIC,
+                if (nextMute) AudioManager.ADJUST_MUTE else AudioManager.ADJUST_UNMUTE,
+                0
+            )
+            isMuted.value = nextMute
+            if (!nextMute && volumePercent.floatValue == 0f) {
+                setVolumePercent(0.4f)
+            }
+        } else {
+            if (isMuted.value) setVolumePercent(0.5f) else setVolumePercent(0f)
+        }
+    }
+
+    private fun tryReadActiveMediaSession() {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                val msm = getSystemService(Context.MEDIA_SESSION_SERVICE) as? MediaSessionManager ?: return
+                val listenerComponent = ComponentName(this, javaClass)
+                val controllers: List<MediaController> = try {
+                    msm.getActiveSessions(listenerComponent)
+                } catch (_: SecurityException) {
+                    emptyList()
+                }
+                val active = controllers.firstOrNull {
+                    it.playbackState?.state == PlaybackState.STATE_PLAYING
+                } ?: controllers.firstOrNull()
+
+                if (active != null) {
+                    val meta = active.metadata
+                    val title = meta?.getString(MediaMetadata.METADATA_KEY_TITLE)
+                        ?: meta?.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE)
+                    val artist = meta?.getString(MediaMetadata.METADATA_KEY_ARTIST)
+                        ?: meta?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)
+                    val dur = meta?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L
+                    val state = active.playbackState
+
+                    if (!title.isNullOrBlank()) trackTitle.value = title
+                    if (!artist.isNullOrBlank()) trackArtist.value = artist
+                    if (dur > 0L) trackDurationMs.longValue = dur
+                    if (state != null) {
+                        isPlayingMusic.value = state.state == PlaybackState.STATE_PLAYING
+                        if (state.position >= 0L) trackPositionMs.longValue = state.position
+                    }
+                }
+            }
+        } catch (_: Exception) { }
     }
 
     private fun registerMediaReceivers() {
@@ -418,6 +526,136 @@ private fun openMusicApp(context: Context) {
         }
         context.startActivity(intent)
     } catch (_: Exception) { }
+}
+
+@Composable
+fun AndroidAutoLogoIcon(
+    tint: Color,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier) {
+        val cx = size.width / 2f
+        val cy = size.height / 2f
+        val outer = Path().apply {
+            moveTo(cx, size.height * 0.12f)
+            lineTo(size.width * 0.88f, size.height * 0.84f)
+            lineTo(cx, size.height * 0.66f)
+            lineTo(size.width * 0.12f, size.height * 0.84f)
+            close()
+        }
+        drawPath(
+            path = outer,
+            color = tint,
+            style = Stroke(width = size.minDimension * 0.11f, join = StrokeJoin.Round)
+        )
+        val inner = Path().apply {
+            moveTo(cx, size.height * 0.34f)
+            lineTo(size.width * 0.67f, size.height * 0.72f)
+            lineTo(cx, size.height * 0.61f)
+            lineTo(size.width * 0.33f, size.height * 0.72f)
+            close()
+        }
+        drawPath(path = inner, color = tint)
+    }
+}
+
+@Composable
+fun ZigZagMusicProgress(
+    progress: Float,
+    isPlaying: Boolean,
+    phase: Float,
+    color: Color,
+    trackColor: Color,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val midY = h / 2f
+        val amp = if (isPlaying) h * 0.38f else h * 0.12f
+        val cycles = 7
+
+        val trackPath = Path()
+        val activePath = Path()
+        val activeEndX = w * progress.coerceIn(0f, 1f)
+
+        val steps = 80
+        for (i in 0..steps) {
+            val t = i.toFloat() / steps
+            val x = t * w
+            val wave = sin((t * cycles * 2.0 * PI) + (phase * 2.0 * PI)).toFloat()
+            val y = midY + wave * amp
+
+            if (i == 0) trackPath.moveTo(x, y) else trackPath.lineTo(x, y)
+            if (x <= activeEndX) {
+                if (i == 0) activePath.moveTo(x, y) else activePath.lineTo(x, y)
+            }
+        }
+
+        drawPath(
+            path = trackPath,
+            color = trackColor,
+            style = Stroke(width = 2.5f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+        drawPath(
+            path = activePath,
+            color = color,
+            style = Stroke(width = 3.5f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+    }
+}
+
+@Composable
+fun VolumeControlDialog(
+    volumePercent: Float,
+    isMuted: Boolean,
+    onVolumeChange: (Float) -> Unit,
+    onToggleMute: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth(0.72f)
+                .clip(RoundedCornerShape(20.dp))
+                .background(Color(0xFF141D28))
+                .border(1.dp, Color(0x444CE3FF), RoundedCornerShape(20.dp))
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("مستوى الصوت", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                IconButton(onClick = onToggleMute) {
+                    Icon(
+                        if (isMuted) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
+                        contentDescription = "Mute",
+                        tint = Color(0xFF4CE3FF)
+                    )
+                }
+            }
+            Slider(
+                value = if (isMuted) 0f else volumePercent,
+                onValueChange = onVolumeChange,
+                valueRange = 0f..1f
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    if (isMuted) "Muted" else "${(volumePercent * 100).toInt()}%",
+                    color = Color(0xFFB3E5FC),
+                    fontSize = 13.sp
+                )
+                TextButton(onClick = onDismiss) { Text("إغلاق") }
+            }
+        }
+    }
 }
 
 @Composable
@@ -575,7 +813,7 @@ fun WelcomeSplashScreen(
                 .offset(y = (-22).dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Canvas(modifier = Modifier.size(width = 160.dp, height = 130.dp)) {
+            Canvas(modifier = Modifier.size(width = 164.dp, height = 132.dp)) {
                 val cx = size.width / 2f
                 val cy = size.height * 0.58f
                 val h = size.height * 0.48f
@@ -729,10 +967,14 @@ fun XpanderPremiumDashboard(
     remainingOilPercent: Float,
     remainingMonths: Int,
     lightsOn: Boolean,
+    volumePercent: Float,
+    isMuted: Boolean,
     trackTitle: String,
     trackArtist: String,
     isPlayingMusic: Boolean,
     trackProgress: Float,
+    onAdjustVolumeDelta: (Float) -> Unit,
+    onSpeakerClick: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onPrevTrack: () -> Unit,
     onNextTrack: () -> Unit,
@@ -745,6 +987,15 @@ fun XpanderPremiumDashboard(
     val context = LocalContext.current
     var currentTime by remember { mutableStateOf("08:00 PM") }
     var currentDate by remember { mutableStateOf("SAT, 26 DEC") }
+    var showVolumeBadge by remember { mutableStateOf(false) }
+    var dragAccum by remember { mutableFloatStateOf(0f) }
+
+    LaunchedEffect(showVolumeBadge, volumePercent, isMuted) {
+        if (showVolumeBadge) {
+            delay(1300)
+            showVolumeBadge = false
+        }
+    }
 
     LaunchedEffect(Unit) {
         val timeFmt = SimpleDateFormat("hh:mm a", Locale.ENGLISH)
@@ -812,6 +1063,15 @@ fun XpanderPremiumDashboard(
         ),
         label = "road_phase"
     )
+    val zigZagPhase by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 900, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "zigzag_phase"
+    )
     val beamPulse by infiniteTransition.animateFloat(
         initialValue = 0.86f,
         targetValue = 1.08f,
@@ -836,6 +1096,14 @@ fun XpanderPremiumDashboard(
         ),
         label = "car_bob"
     )
+
+    val roadTiltX = remember(speed, isCurrentlyBraking) {
+        when {
+            speed == 0 -> 0f
+            isCurrentlyBraking -> -0.04f
+            else -> (speed.coerceIn(0, 140) / 140f) * 0.05f
+        }
+    }
 
     val speedColor = if (isOverspeed) Color(0xFFFF3B30).copy(alpha = flashAlpha) else accentColor
 
@@ -866,12 +1134,13 @@ fun XpanderPremiumDashboard(
                 center = Offset(size.width * 0.70f, size.height * 0.56f)
             )
 
-            val vanishX = size.width * 0.70f
+            val tiltOffset = size.width * roadTiltX
+            val vanishX = size.width * 0.70f + tiltOffset * 0.5f
             val vanishY = size.height * 0.30f
 
             if (speed > 0) {
-                val roadLeftBottom = size.width * 0.28f
-                val roadRightBottom = size.width * 1.12f
+                val roadLeftBottom = size.width * 0.28f + tiltOffset
+                val roadRightBottom = size.width * 1.12f + tiltOffset
 
                 val roadPath = Path().apply {
                     moveTo(vanishX - 18f, vanishY)
@@ -985,10 +1254,10 @@ fun XpanderPremiumDashboard(
                 drawOval(
                     brush = Brush.radialGradient(
                         colors = listOf(Color(0x99000000), Color.Transparent),
-                        center = Offset(size.width * 0.70f, size.height * 0.72f),
+                        center = Offset(size.width * 0.70f + tiltOffset * 0.6f, size.height * 0.72f),
                         radius = size.width * 0.16f
                     ),
-                    topLeft = Offset(size.width * 0.56f, size.height * 0.68f),
+                    topLeft = Offset(size.width * 0.56f + tiltOffset * 0.6f, size.height * 0.68f),
                     size = Size(size.width * 0.28f, size.height * 0.08f)
                 )
             }
@@ -1048,7 +1317,14 @@ fun XpanderPremiumDashboard(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text("XPANDER", color = primaryText, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 2.sp)
-                    Icon(Icons.Default.VolumeUp, contentDescription = null, tint = iconMuted, modifier = Modifier.size(16.dp))
+                    IconButton(onClick = onSpeakerClick, modifier = Modifier.size(28.dp)) {
+                        Icon(
+                            if (isMuted) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
+                            contentDescription = "Speaker",
+                            tint = if (isMuted) Color(0xFFFF3B30) else accentColor,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                     Icon(Icons.Default.Notifications, contentDescription = null, tint = iconMuted, modifier = Modifier.size(16.dp))
                 }
             }
@@ -1152,11 +1428,13 @@ fun XpanderPremiumDashboard(
                             }
                         }
 
-                        LinearProgressIndicator(
-                            progress = { trackProgress },
-                            modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(4.dp)),
+                        ZigZagMusicProgress(
+                            progress = trackProgress,
+                            isPlaying = isPlayingMusic,
+                            phase = zigZagPhase,
                             color = accentColor,
-                            trackColor = trackColor
+                            trackColor = trackColor,
+                            modifier = Modifier.fillMaxWidth().height(16.dp)
                         )
 
                         Row(
@@ -1282,6 +1560,26 @@ fun XpanderPremiumDashboard(
                             .fillMaxWidth(0.95f)
                             .fillMaxHeight(0.72f)
                             .offset(y = (22f + carBobY).dp)
+                            .pointerInput(Unit) {
+                                detectHorizontalDragGestures(
+                                    onDragStart = {
+                                        dragAccum = 0f
+                                        showVolumeBadge = true
+                                    },
+                                    onHorizontalDrag = { _, dragAmount ->
+                                        dragAccum += dragAmount
+                                        if (dragAccum > 28f) {
+                                            onAdjustVolumeDelta(0.06f)
+                                            dragAccum = 0f
+                                            showVolumeBadge = true
+                                        } else if (dragAccum < -28f) {
+                                            onAdjustVolumeDelta(-0.06f)
+                                            dragAccum = 0f
+                                            showVolumeBadge = true
+                                        }
+                                    }
+                                )
+                            }
                             .clickable { onToggleLights() },
                         label = "car_transition"
                     ) { resId ->
@@ -1293,6 +1591,33 @@ fun XpanderPremiumDashboard(
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .scale(targetScale)
+                            )
+                        }
+                    }
+
+                    if (showVolumeBadge) {
+                        Row(
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .offset(y = (-64).dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Color(0xD90A1624))
+                                .border(1.dp, accentColor, RoundedCornerShape(14.dp))
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                if (isMuted) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
+                                contentDescription = null,
+                                tint = accentColor,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = if (isMuted) "Muted" else "VOL ${(volumePercent * 100).toInt()}%",
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
                             )
                         }
                     }
@@ -1367,7 +1692,7 @@ fun XpanderPremiumDashboard(
                     Icon(Icons.Default.PhoneInTalk, contentDescription = "Bluetooth Phone", tint = Color(0xFF00C853))
                 }
                 IconButton(onClick = onOpenAndroidAuto, modifier = Modifier.size(32.dp)) {
-                    Icon(Icons.Default.DirectionsCar, contentDescription = "Android Auto", tint = accentColor)
+                    AndroidAutoLogoIcon(tint = accentColor, modifier = Modifier.size(22.dp))
                 }
                 IconButton(onClick = onToggleLights, modifier = Modifier.size(32.dp)) {
                     Icon(
@@ -1467,7 +1792,7 @@ fun FullSettingsDialog(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(12.dp)
             ) {
-                Icon(Icons.Default.DirectionsCar, contentDescription = null, modifier = Modifier.size(18.dp))
+                AndroidAutoLogoIcon(tint = Color(0xFF4CE3FF), modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(6.dp))
                 Text("تغيير برنامج Android Auto المرتبط")
             }
