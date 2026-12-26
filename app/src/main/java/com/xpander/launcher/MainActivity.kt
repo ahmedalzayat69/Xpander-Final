@@ -80,6 +80,8 @@ import kotlin.math.sin
 private const val TRAVEL_DUA_TEXT =
     "الله أكبر، الله أكبر، الله أكبر، سبحان الذي سخر لنا هذا وما كنا له مقرنين، وإنا إلى ربنا لمنقلبون"
 
+private val DiamondAccent = Color(0xFF5CF2FF)
+
 data class AppInfo(
     val label: String,
     val packageName: String,
@@ -186,7 +188,7 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(Unit) {
                 while (true) {
                     refreshConnectivityState()
-                    delay(4000)
+                    delay(3500)
                 }
             }
 
@@ -241,6 +243,8 @@ class MainActivity : ComponentActivity() {
                         trackProgress = if (trackDurationMs.longValue > 0) {
                             (trackPositionMs.longValue.toFloat() / trackDurationMs.longValue.toFloat()).coerceIn(0f, 1f)
                         } else 0f,
+                        onOpenWifiSettings = { openWifiSettings(this@MainActivity) },
+                        onOpenBluetoothSettings = { openBluetoothSettings(this@MainActivity) },
                         onAdjustVolumeDelta = { delta -> setVolumeDelta(delta) },
                         onSpeakerClick = { showVolumeDialog = true },
                         onTogglePlayPause = {
@@ -516,6 +520,26 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private fun openWifiSettings(context: Context) {
+    try {
+        context.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    } catch (_: Exception) {
+        try {
+            context.startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (_: Exception) { }
+    }
+}
+
+private fun openBluetoothSettings(context: Context) {
+    try {
+        context.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    } catch (_: Exception) {
+        try {
+            context.startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (_: Exception) { }
+    }
+}
+
 private fun openDefaultLauncherSettings(context: Context) {
     val homeIntent = Intent(Settings.ACTION_HOME_SETTINGS).apply {
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -680,7 +704,7 @@ fun VolumeControlDialog(
                     Icon(
                         if (isMuted) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
                         contentDescription = "Mute",
-                        tint = Color(0xFF4CE3FF)
+                        tint = DiamondAccent
                     )
                 }
             }
@@ -715,22 +739,50 @@ fun AppsDrawerDialog(
     val context = LocalContext.current
     val apps = remember {
         val pm = context.packageManager
-        val intent = Intent(Intent.ACTION_MAIN, null).apply {
-            addCategory(Intent.CATEGORY_LAUNCHER)
-        }
-        pm.queryIntentActivities(intent, PackageManager.MATCH_ALL)
-            .filter { it.activityInfo.packageName != context.packageName }
-            .map { resolveInfo ->
+        val categories = listOf(Intent.CATEGORY_LAUNCHER, Intent.CATEGORY_LEANBACK_LAUNCHER)
+        val resolvedMap = LinkedHashMap<String, AppInfo>()
+
+        for (cat in categories) {
+            val intent = Intent(Intent.ACTION_MAIN, null).apply { addCategory(cat) }
+            val list = try {
+                pm.queryIntentActivities(intent, PackageManager.MATCH_ALL)
+            } catch (_: Exception) {
+                emptyList()
+            }
+            for (info in list) {
+                val pkg = info.activityInfo.packageName
+                if (resolvedMap.containsKey(pkg)) continue
                 val bmp = try {
-                    resolveInfo.loadIcon(pm).toBitmap(width = 96, height = 96).asImageBitmap()
+                    info.loadIcon(pm).toBitmap(width = 96, height = 96).asImageBitmap()
                 } catch (_: Exception) { null }
-                AppInfo(
-                    label = resolveInfo.loadLabel(pm).toString(),
-                    packageName = resolveInfo.activityInfo.packageName,
+                resolvedMap[pkg] = AppInfo(
+                    label = info.loadLabel(pm).toString(),
+                    packageName = pkg,
                     iconBitmap = bmp
                 )
             }
-            .sortedBy { it.label.lowercase() }
+        }
+
+        // إضافة أي تطبيقات إضافية لها LaunchIntent ولم تظهر في القوائم السابقة
+        try {
+            val allPackages = pm.getInstalledApplications(PackageManager.MATCH_ALL)
+            for (appInfo in allPackages) {
+                val pkg = appInfo.packageName
+                if (resolvedMap.containsKey(pkg)) continue
+                val launch = pm.getLaunchIntentForPackage(pkg) ?: continue
+                val resolve = pm.resolveActivity(launch, 0)
+                val bmp = try {
+                    resolve?.loadIcon(pm)?.toBitmap(width = 96, height = 96)?.asImageBitmap()
+                } catch (_: Exception) { null }
+                resolvedMap[pkg] = AppInfo(
+                    label = pm.getApplicationLabel(appInfo).toString(),
+                    packageName = pkg,
+                    iconBitmap = bmp
+                )
+            }
+        } catch (_: Exception) { }
+
+        resolvedMap.values.sortedBy { it.label.lowercase() }
     }
 
     val bg = if (isDark) Color(0xEE0B1624) else Color(0xF2F3F7FB)
@@ -742,11 +794,11 @@ fun AppsDrawerDialog(
     ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth(0.88f)
-                .fillMaxHeight(0.82f)
+                .fillMaxWidth(0.90f)
+                .fillMaxHeight(0.84f)
                 .clip(RoundedCornerShape(22.dp))
                 .background(bg)
-                .border(1.dp, Color(0x444CE3FF), RoundedCornerShape(22.dp))
+                .border(1.dp, Color(0x555CF2FF), RoundedCornerShape(22.dp))
                 .padding(16.dp)
         ) {
             Row(
@@ -754,19 +806,19 @@ fun AppsDrawerDialog(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(title, color = textColor, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Text("$title (${apps.size})", color = textColor, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                 IconButton(onClick = onDismiss) {
                     Icon(Icons.Default.Close, contentDescription = "Close", tint = textColor)
                 }
             }
             Spacer(modifier = Modifier.height(8.dp))
             LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = 88.dp),
+                columns = GridCells.Adaptive(minSize = 86.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.weight(1f)
             ) {
-                items(apps) { app ->
+                items(apps, key = { it.packageName }) { app ->
                     Column(
                         modifier = Modifier
                             .clip(RoundedCornerShape(14.dp))
@@ -821,7 +873,7 @@ fun WelcomeSplashScreen(
             .fillMaxSize()
             .background(
                 Brush.linearGradient(
-                    colors = listOf(Color(0xFF0A121C), Color(0xFF132232), Color(0xFF060B11)),
+                    colors = listOf(Color(0xFF070E16), Color(0xFF102030), Color(0xFF04080D)),
                     start = Offset(0f, 0f),
                     end = Offset(1200f, 800f)
                 )
@@ -829,40 +881,64 @@ fun WelcomeSplashScreen(
             .clickable { onFinished() }
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
+            val logoCenter = Offset(size.width * 0.5f, size.height * 0.30f)
+
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(Color(0x484CE3FF), Color.Transparent),
-                    radius = size.width * 0.44f
+                    colors = listOf(Color(0x555CF2FF), Color(0x185CF2FF), Color.Transparent),
+                    center = logoCenter,
+                    radius = size.height * 0.36f
                 ),
-                center = Offset(size.width * 0.5f, size.height * 0.34f)
+                center = logoCenter
+            )
+
+            // خطوط ضوئية قطرية ناعمة مشابهة للصورة
+            drawLine(
+                brush = Brush.linearGradient(
+                    colors = listOf(Color.Transparent, Color(0x36FFFFFF), Color.Transparent)
+                ),
+                start = Offset(size.width * 0.62f, 0f),
+                end = Offset(size.width, size.height * 0.42f),
+                strokeWidth = 72f
             )
             drawLine(
                 brush = Brush.linearGradient(
-                    colors = listOf(Color.Transparent, Color(0x3D4CE3FF), Color.Transparent)
+                    colors = listOf(Color.Transparent, Color(0x285CF2FF), Color.Transparent)
                 ),
-                start = Offset(0f, size.height * 0.72f),
-                end = Offset(size.width, size.height * 0.15f),
-                strokeWidth = 96f
+                start = Offset(0f, size.height * 0.78f),
+                end = Offset(size.width * 0.55f, size.height * 0.12f),
+                strokeWidth = 54f
+            )
+
+            // بريق نجمي خفيف على الألماسات
+            val flareCenter = Offset(size.width * 0.44f, size.height * 0.34f)
+            drawLine(
+                brush = Brush.horizontalGradient(
+                    listOf(Color.Transparent, Color(0xCCFFFFFF), Color.Transparent)
+                ),
+                start = Offset(flareCenter.x - 70f, flareCenter.y),
+                end = Offset(flareCenter.x + 70f, flareCenter.y),
+                strokeWidth = 3f
             )
             drawLine(
-                brush = Brush.linearGradient(
-                    colors = listOf(Color.Transparent, Color(0x284CE3FF), Color.Transparent)
+                brush = Brush.verticalGradient(
+                    listOf(Color.Transparent, Color(0xCCFFFFFF), Color.Transparent)
                 ),
-                start = Offset(size.width * 0.1f, size.height),
-                end = Offset(size.width * 0.9f, 0f),
-                strokeWidth = 48f
+                start = Offset(flareCenter.x, flareCenter.y - 70f),
+                end = Offset(flareCenter.x, flareCenter.y + 70f),
+                strokeWidth = 3f
             )
         }
 
         Column(
             modifier = Modifier
                 .align(Alignment.Center)
-                .offset(y = (-22).dp),
+                .offset(y = (-24).dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Canvas(modifier = Modifier.size(width = 168.dp, height = 136.dp)) {
+            Canvas(modifier = Modifier.size(width = 186.dp, height = 148.dp)) {
                 val cx = size.width / 2f
-                val cy = size.height * 0.58f
+                val cy = size.height * 0.60f
                 val h = size.height * 0.48f
                 val w = size.width * 0.22f
 
@@ -889,32 +965,33 @@ fun WelcomeSplashScreen(
                 }
 
                 val metalBrush = Brush.linearGradient(
-                    colors = listOf(Color(0xFFFFFFFF), Color(0xFFC2D0DE), Color(0xFFEAF3FC))
+                    colors = listOf(Color(0xFFFFFFFF), Color(0xFF9FB2C4), Color(0xFFF3F8FC))
                 )
                 drawPath(topDiamond, brush = metalBrush)
                 drawPath(rightDiamond, brush = metalBrush)
                 drawPath(leftDiamond, brush = metalBrush)
+                drawPath(topDiamond, color = Color(0x33FFFFFF), style = Stroke(width = 1.5f))
+                drawPath(rightDiamond, color = Color(0x33FFFFFF), style = Stroke(width = 1.5f))
+                drawPath(leftDiamond, color = Color(0x33FFFFFF), style = Stroke(width = 1.5f))
             }
-
-            Spacer(modifier = Modifier.height(4.dp))
 
             Text(
                 text = "MITSUBISHI MOTORS",
                 color = Color.White,
-                fontSize = 26.sp,
+                fontSize = 27.sp,
                 fontWeight = FontWeight.ExtraBold,
-                letterSpacing = 2.5.sp
+                letterSpacing = 2.6.sp
             )
 
             Spacer(modifier = Modifier.height(10.dp))
 
             Box(
                 modifier = Modifier
-                    .width(280.dp)
+                    .width(300.dp)
                     .height(1.5.dp)
                     .background(
                         Brush.horizontalGradient(
-                            listOf(Color.Transparent, Color(0x994CE3FF), Color.Transparent)
+                            listOf(Color.Transparent, Color(0xBB5CF2FF), Color.Transparent)
                         )
                     )
             )
@@ -923,8 +1000,8 @@ fun WelcomeSplashScreen(
 
             Text(
                 text = "Welcome, Dr. Ahmed",
-                color = Color(0xFF9BEFFF),
-                fontSize = 34.sp,
+                color = Color(0xFFB5F6FF),
+                fontSize = 35.sp,
                 fontWeight = FontWeight.Bold
             )
 
@@ -940,7 +1017,7 @@ fun WelcomeSplashScreen(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .background(Color(0xCC0D1824))
+                .background(Color(0xD90A121C))
                 .border(1.dp, Color(0x28FFFFFF))
         ) {
             Row(
@@ -971,7 +1048,7 @@ fun WelcomeSplashScreen(
                     Icon(
                         imageVector = Icons.Default.GraphicEq,
                         contentDescription = null,
-                        tint = Color(0xFF4CE3FF),
+                        tint = DiamondAccent,
                         modifier = Modifier.size(28.dp)
                     )
                 }
@@ -996,7 +1073,7 @@ fun WelcomeSplashScreen(
             LinearProgressIndicator(
                 progress = { progress },
                 modifier = Modifier.fillMaxWidth().height(3.dp),
-                color = Color(0xFF4CE3FF),
+                color = DiamondAccent,
                 trackColor = Color(0x22FFFFFF)
             )
         }
@@ -1022,6 +1099,8 @@ fun XpanderPremiumDashboard(
     trackArtist: String,
     isPlayingMusic: Boolean,
     trackProgress: Float,
+    onOpenWifiSettings: () -> Unit,
+    onOpenBluetoothSettings: () -> Unit,
     onAdjustVolumeDelta: (Float) -> Unit,
     onSpeakerClick: () -> Unit,
     onTogglePlayPause: () -> Unit,
@@ -1089,8 +1168,8 @@ fun XpanderPremiumDashboard(
     val glassBorder = if (isDark) Color(0x4080D8FF) else Color(0x88FFFFFF)
     val primaryText = if (isDark) Color.White else Color(0xFF0B2239)
     val secondaryText = if (isDark) Color(0xFFB3E5FC) else Color(0xFF3A5A78)
-    val accentColor = if (isDark) Color(0xFF4CE3FF) else Color(0xFF0077B6)
-    val iconMuted = if (isDark) Color(0x5590A4AE) else Color(0x66546E7A)
+    val accentColor = if (isDark) DiamondAccent else Color(0xFF0077B6)
+    val iconMuted = if (isDark) Color(0x6690A4AE) else Color(0x66546E7A)
     val trackColor = if (isDark) Color(0x33FFFFFF) else Color(0x220B2239)
 
     val infiniteTransition = rememberInfiniteTransition(label = "flash")
@@ -1146,7 +1225,6 @@ fun XpanderPremiumDashboard(
         label = "car_bob"
     )
 
-    // ميل الطريق متوافق مع زاوية الكاميرا الخلفية لسيارة الإكسباندر في الصورة
     val roadTiltX = remember(speed, isCurrentlyBraking) {
         when {
             speed == 0 -> -0.02f
@@ -1174,7 +1252,7 @@ fun XpanderPremiumDashboard(
                     colors = listOf(
                         when {
                             isOverspeed -> Color(0x38FF3B30)
-                            isDark -> Color(0x464CE3FF)
+                            isDark -> Color(0x465CF2FF)
                             else -> Color(0x44FFFFFF)
                         },
                         Color.Transparent
@@ -1212,8 +1290,8 @@ fun XpanderPremiumDashboard(
                     )
                 )
 
-                val edgeGlow = if (isOverspeed) Color(0x55FF3B30) else if (isDark) Color(0x664CE3FF) else Color(0x550077B6)
-                val edgeCore = if (isOverspeed) Color(0xFFFF3B30) else if (isDark) Color(0xFF4CE3FF) else Color(0xCCFFFFFF)
+                val edgeGlow = if (isOverspeed) Color(0x55FF3B30) else if (isDark) Color(0x665CF2FF) else Color(0x550077B6)
+                val edgeCore = if (isOverspeed) Color(0xFFFF3B30) else if (isDark) DiamondAccent else Color(0xCCFFFFFF)
 
                 drawLine(edgeGlow, Offset(vanishX - 16f, vanishY), Offset(roadLeftBottom, size.height), strokeWidth = 16f)
                 drawLine(edgeGlow, Offset(vanishX + 16f, vanishY), Offset(roadRightBottom, size.height), strokeWidth = 16f)
@@ -1250,12 +1328,12 @@ fun XpanderPremiumDashboard(
             }
 
             if (isDark) {
-                val beamColor = if (isCurrentlyBraking) Color(0xFFFF3B30) else Color(0xFF4CE3FF)
+                val beamColor = if (isCurrentlyBraking) Color(0xFFFF3B30) else DiamondAccent
                 val beamAlpha = (if (speed > 0) 0.36f else 0.22f) * beamPulse
 
                 val leftBeam = Path().apply {
                     moveTo(vanishX - 48f, size.height * 0.65f + carBobY)
-                    lineTo(roadLeftBottomOrFallback(size.width, tiltOffset), size.height)
+                    lineTo(size.width * 0.44f + tiltOffset, size.height)
                     lineTo(vanishX + 10f, vanishY)
                     close()
                 }
@@ -1326,12 +1404,12 @@ fun XpanderPremiumDashboard(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(24.dp))
-                            .background(if (isDark) Color(0x284CE3FF) else Color(0x220077B6))
+                            .background(if (isDark) Color(0x285CF2FF) else Color(0x220077B6))
                             .border(1.dp, glassBorder, RoundedCornerShape(24.dp))
                             .clickable { onPlayDua() }
                             .padding(horizontal = 12.dp, vertical = 6.dp),
@@ -1342,18 +1420,22 @@ fun XpanderPremiumDashboard(
                         Text("دعاء السفر", color = primaryText, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
                     Text("24°C", color = primaryText, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                    Icon(
-                        Icons.Default.Wifi,
-                        contentDescription = "Wi-Fi",
-                        tint = if (wifiEnabled) accentColor else iconMuted,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Icon(
-                        Icons.Default.Bluetooth,
-                        contentDescription = "Bluetooth",
-                        tint = if (bluetoothEnabled) accentColor else iconMuted,
-                        modifier = Modifier.size(16.dp)
-                    )
+                    IconButton(onClick = onOpenWifiSettings, modifier = Modifier.size(28.dp)) {
+                        Icon(
+                            Icons.Default.Wifi,
+                            contentDescription = "Wi-Fi",
+                            tint = if (wifiEnabled) DiamondAccent else iconMuted,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    IconButton(onClick = onOpenBluetoothSettings, modifier = Modifier.size(28.dp)) {
+                        Icon(
+                            Icons.Default.Bluetooth,
+                            contentDescription = "Bluetooth",
+                            tint = if (bluetoothEnabled) DiamondAccent else iconMuted,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
 
                 Box(
@@ -1381,7 +1463,7 @@ fun XpanderPremiumDashboard(
                         Icon(
                             if (isMuted) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
                             contentDescription = "Speaker",
-                            tint = if (isMuted) Color(0xFFFF3B30) else accentColor,
+                            tint = if (isMuted) Color(0xFFFF3B30) else DiamondAccent,
                             modifier = Modifier.size(18.dp)
                         )
                     }
@@ -1661,7 +1743,7 @@ fun XpanderPremiumDashboard(
                                 .offset(y = (-64).dp)
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(Color(0xD90A1624))
-                                .border(1.dp, accentColor, RoundedCornerShape(14.dp))
+                                .border(1.dp, DiamondAccent, RoundedCornerShape(14.dp))
                                 .padding(horizontal = 12.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -1669,7 +1751,7 @@ fun XpanderPremiumDashboard(
                             Icon(
                                 if (isMuted) Icons.Default.VolumeOff else Icons.Default.VolumeUp,
                                 contentDescription = null,
-                                tint = accentColor,
+                                tint = DiamondAccent,
                                 modifier = Modifier.size(16.dp)
                             )
                             Text(
@@ -1757,7 +1839,7 @@ fun XpanderPremiumDashboard(
                     Icon(
                         if (lightsOn) Icons.Default.DarkMode else Icons.Default.LightMode,
                         contentDescription = "Auto Lights",
-                        tint = if (lightsOn) Color(0xFFFFD54F) else Color(0xFFF57C00)
+                        tint = if (lightsOn) DiamondAccent else Color(0xFFF57C00)
                     )
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -1774,9 +1856,6 @@ fun XpanderPremiumDashboard(
         }
     }
 }
-
-private fun roadLeftBottomOrFallback(width: Float, tiltOffset: Float): Float =
-    width * 0.44f + tiltOffset
 
 @Composable
 fun FullSettingsDialog(
@@ -1805,7 +1884,7 @@ fun FullSettingsDialog(
                 .fillMaxHeight(0.88f)
                 .clip(RoundedCornerShape(22.dp))
                 .background(Color(0xFF141D28))
-                .border(1.dp, Color(0x444CE3FF), RoundedCornerShape(22.dp))
+                .border(1.dp, Color(0x445CF2FF), RoundedCornerShape(22.dp))
                 .padding(horizontal = 20.dp, vertical = 14.dp)
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -1819,7 +1898,7 @@ fun FullSettingsDialog(
 
             Text(
                 "Speed Limit Alert: ${speedLimit.toInt()} km/h",
-                color = Color(0xFF4CE3FF),
+                color = DiamondAccent,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Bold
             )
@@ -1854,7 +1933,7 @@ fun FullSettingsDialog(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(12.dp)
             ) {
-                AndroidAutoLogoIcon(tint = Color(0xFF4CE3FF), modifier = Modifier.size(18.dp))
+                AndroidAutoLogoIcon(tint = DiamondAccent, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(6.dp))
                 Text("تغيير برنامج Android Auto المرتبط")
             }
