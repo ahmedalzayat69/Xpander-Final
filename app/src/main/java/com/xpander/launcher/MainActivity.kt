@@ -1,6 +1,9 @@
 package com.xpander.launcher
 
 import android.Manifest
+import android.app.Activity
+import android.appwidget.AppWidgetHost
+import android.appwidget.AppWidgetManager
 import android.bluetooth.BluetoothManager
 import android.content.BroadcastReceiver
 import android.content.ComponentName
@@ -14,6 +17,7 @@ import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaMetadata
 import android.media.MediaPlayer
+import android.media.ToneGenerator
 import android.media.session.MediaController
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
@@ -75,6 +79,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.graphics.drawable.toBitmap
@@ -88,6 +93,7 @@ private const val TRAVEL_DUA_TEXT =
     "الله أكبر، الله أكبر، الله أكبر، سبحان الذي سخر لنا هذا وما كنا له مقرنين، وإنا إلى ربنا لمنقلبون"
 
 private val DiamondAccent = Color(0xFF5CF2FF)
+private const val APPWIDGET_HOST_ID = 1024
 
 enum class ThemeMode { AUTO, DAY, NIGHT }
 
@@ -120,6 +126,9 @@ class MainActivity : ComponentActivity() {
 
     private lateinit var oilTracker: OilTracker
     private lateinit var audioManager: AudioManager
+    private lateinit var appWidgetManager: AppWidgetManager
+    private lateinit var appWidgetHost: AppWidgetHost
+
     private var focusRequest: AudioFocusRequest? = null
     private var duaPlayer: MediaPlayer? = null
     private var gongPlayer: MediaPlayer? = null
@@ -136,7 +145,7 @@ class MainActivity : ComponentActivity() {
     private var speedManager: LocationSpeedManager? = null
 
     private val trackTitle = mutableStateOf("Music / Media")
-    private val trackArtist = mutableStateOf("Tap to open • Hold to bind")
+    private val trackArtist = mutableStateOf("Tap + to add widget")
     private val isPlayingMusic = mutableStateOf(false)
     private val trackDurationMs = mutableLongStateOf(240_000L)
     private val trackPositionMs = mutableLongStateOf(0L)
@@ -146,6 +155,68 @@ class MainActivity : ComponentActivity() {
     private val wifiEnabled = mutableStateOf(false)
     private val bluetoothEnabled = mutableStateOf(false)
     private val systemNightSignal = mutableStateOf(false)
+
+    private val musicWidgetId = mutableIntStateOf(AppWidgetManager.INVALID_APPWIDGET_ID)
+    private var pendingWidgetId = AppWidgetManager.INVALID_APPWIDGET_ID
+
+    private val pickWidgetLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val id = result.data?.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, pendingWidgetId) ?: pendingWidgetId
+            val info = appWidgetManager.getAppWidgetInfo(id)
+            if (info?.configure != null) {
+                val cfgIntent = Intent(AppWidgetManager.ACTION_APPWIDGET_CONFIGURE).apply {
+                    component = info.configure
+                    putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id)
+                }
+                configureWidgetLauncher.launch(cfgIntent)
+            } else {
+                saveMusicWidgetId(id)
+            }
+        } else if (pendingWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
+            appWidgetHost.deleteAppWidgetId(pendingWidgetId)
+            pendingWidgetId = AppWidgetManager.INVALID_APPWIDGET_ID
+        }
+    }
+
+    private val configureWidgetLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val id = result.data?.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, pendingWidgetId) ?: pendingWidgetId
+            saveMusicWidgetId(id)
+        } else if (pendingWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
+            appWidgetHost.deleteAppWidgetId(pendingWidgetId)
+            pendingWidgetId = AppWidgetManager.INVALID_APPWIDGET_ID
+        }
+    }
+
+    private fun saveMusicWidgetId(id: Int) {
+        if (id == AppWidgetManager.INVALID_APPWIDGET_ID) return
+        val old = musicWidgetId.intValue
+        if (old != AppWidgetManager.INVALID_APPWIDGET_ID && old != id) {
+            appWidgetHost.deleteAppWidgetId(old)
+        }
+        musicWidgetId.intValue = id
+        getSharedPreferences("settings", Context.MODE_PRIVATE)
+            .edit().putInt("music_widget_id", id).apply()
+        pendingWidgetId = AppWidgetManager.INVALID_APPWIDGET_ID
+    }
+
+    private fun launchWidgetPicker() {
+        val newId = appWidgetHost.allocateAppWidgetId()
+        pendingWidgetId = newId
+        val pickIntent = Intent(AppWidgetManager.ACTION_APPWIDGET_PICK).apply {
+            putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, newId)
+        }
+        try {
+            pickWidgetLauncher.launch(pickIntent)
+        } catch (_: Exception) {
+            appWidgetHost.deleteAppWidgetId(newId)
+            pendingWidgetId = AppWidgetManager.INVALID_APPWIDGET_ID
+        }
+    }
 
     private val mediaReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -175,6 +246,16 @@ class MainActivity : ComponentActivity() {
         refreshConnectivityState()
     }
 
+    override fun onStart() {
+        super.onStart()
+        appWidgetHost.startListening()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        appWidgetHost.stopListening()
+    }
+
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         refreshHeadlightsNightState()
@@ -183,6 +264,11 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        appWidgetManager = AppWidgetManager.getInstance(this)
+        appWidgetHost = AppWidgetHost(this, APPWIDGET_HOST_ID)
+        musicWidgetId.intValue = getSharedPreferences("settings", Context.MODE_PRIVATE)
+            .getInt("music_widget_id", AppWidgetManager.INVALID_APPWIDGET_ID)
+
         syncVolumeFromSystem()
         refreshConnectivityState()
         refreshHeadlightsNightState()
@@ -193,9 +279,8 @@ class MainActivity : ComponentActivity() {
         registerMediaReceivers()
         tryReadActiveMediaSession()
 
-        speedManager = LocationSpeedManager(this) { speed, braking, distKm ->
+        speedManager = LocationSpeedManager(this) { speed, _, distKm ->
             speedKmh.intValue = speed
-            isBraking.value = braking
             oilTracker.addDistanceKm(distKm)
             refreshOilStats()
         }
@@ -236,6 +321,21 @@ class MainActivity : ComponentActivity() {
                 ThemeMode.AUTO -> systemNightSignal.value
                 ThemeMode.DAY -> false
                 ThemeMode.NIGHT -> true
+            }
+
+            // فحص الفرامل كل ثانية: لو السرعة نقصت 5 كم/س أو أكتر
+            var lastSpeedSample by remember { mutableIntStateOf(speedKmh.intValue) }
+            LaunchedEffect(Unit) {
+                while (true) {
+                    delay(1000)
+                    val cur = speedKmh.intValue
+                    if (lastSpeedSample - cur >= 5 && cur >= 0) {
+                        isBraking.value = true
+                    } else {
+                        isBraking.value = false
+                    }
+                    lastSpeedSample = cur
+                }
             }
 
             LaunchedEffect(Unit) {
@@ -301,12 +401,16 @@ class MainActivity : ComponentActivity() {
                         bluetoothEnabled = bluetoothEnabled.value,
                         volumePercent = volumePercent.floatValue,
                         isMuted = isMuted.value,
+                        musicWidgetId = musicWidgetId.intValue,
+                        appWidgetHost = appWidgetHost,
+                        appWidgetManager = appWidgetManager,
                         trackTitle = trackTitle.value,
                         trackArtist = trackArtist.value,
                         isPlayingMusic = isPlayingMusic.value,
                         trackProgress = if (trackDurationMs.longValue > 0) {
                             (trackPositionMs.longValue.toFloat() / trackDurationMs.longValue.toFloat()).coerceIn(0f, 1f)
                         } else 0f,
+                        onAddMusicWidget = { launchWidgetPicker() },
                         onOpenWifiSettings = { openWifiSettings(this@MainActivity) },
                         onOpenBluetoothSettings = { openBluetoothSettings(this@MainActivity) },
                         onAdjustVolumeDelta = { delta -> setVolumeDelta(delta) },
@@ -433,6 +537,7 @@ class MainActivity : ComponentActivity() {
 
             if (showSettingsDialog) {
                 FullSettingsDialog(
+                    isDark = lightsOn,
                     currentSpeedLimit = speedLimit,
                     currentOdometer = currentOdometerKm.doubleValue.toInt(),
                     currentLastOilKm = oilTracker.lastOilChangeKm.toInt(),
@@ -443,6 +548,10 @@ class MainActivity : ComponentActivity() {
                         showSettingsDialog = false
                         pickerTarget = target
                         showAppsDialog = true
+                    },
+                    onPickMusicWidget = {
+                        showSettingsDialog = false
+                        launchWidgetPicker()
                     },
                     onOpenDefaultLauncherSettings = {
                         showSettingsDialog = false
@@ -686,9 +795,18 @@ class MainActivity : ComponentActivity() {
             gongPlayer?.release()
             val resId = resources.getIdentifier("bmw_gong", "raw", packageName)
             if (resId != 0) {
-                gongPlayer = MediaPlayer.create(this, resId)
-                gongPlayer?.start()
+                val mp = MediaPlayer.create(this, resId)
+                if (mp != null) {
+                    gongPlayer = mp
+                    mp.start()
+                    return
+                }
             }
+        } catch (_: Exception) { }
+
+        try {
+            val tg = ToneGenerator(AudioManager.STREAM_ALARM, 100)
+            tg.startTone(ToneGenerator.TONE_PROP_BEEP2, 600)
         } catch (_: Exception) { }
     }
 
@@ -949,6 +1067,21 @@ fun AppsDrawerDialog(
             }
         }
 
+        // إظهار BT Music / Bluetooth / Music لو مش متسجل في LAUNCHER
+        try {
+            val keywords = listOf("btmusic", "bt_music", "bt music", "bluetooth", "music", "a2dp")
+            for (appInfo in pm.getInstalledApplications(PackageManager.MATCH_ALL)) {
+                val pkg = appInfo.packageName
+                if (resolvedMap.containsKey(pkg)) continue
+                val label = pm.getApplicationLabel(appInfo).toString()
+                val lower = (label + " " + pkg).lowercase()
+                if (keywords.any { lower.contains(it) } && pm.getLaunchIntentForPackage(pkg) != null) {
+                    val bmp = try { appInfo.loadIcon(pm).toBitmap(width = 128, height = 128).asImageBitmap() } catch (_: Exception) { null }
+                    resolvedMap[pkg] = AppInfo(label, pkg, bmp)
+                }
+            }
+        } catch (_: Exception) { }
+
         resolvedMap.values.sortedBy { it.label.lowercase() }
     }
 
@@ -1030,7 +1163,8 @@ fun LiveMapPreviewCard(
             .clip(RoundedCornerShape(18.dp))
             .background(glassBg)
             .border(1.dp, glassBorder, RoundedCornerShape(18.dp))
-            .padding(12.dp.s(s)),
+            .clickable { onOpenFullMaps() }
+            .padding(14.dp.s(s)),
         verticalArrangement = Arrangement.SpaceBetween
     ) {
         Row(
@@ -1038,70 +1172,35 @@ fun LiveMapPreviewCard(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Box(
                     modifier = Modifier
-                        .size(40.dp.s(s))
-                        .background(accentColor.copy(alpha = 0.22f), RoundedCornerShape(10.dp)),
+                        .size(44.dp.s(s))
+                        .background(accentColor.copy(alpha = 0.20f), RoundedCornerShape(12.dp)),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(Icons.Default.Navigation, contentDescription = null, tint = accentColor, modifier = Modifier.size(24.dp.s(s)))
+                    Icon(Icons.Default.Navigation, contentDescription = null, tint = accentColor, modifier = Modifier.size(26.dp.s(s)))
                 }
                 Column {
-                    Text("Google Maps", color = primaryText, fontSize = 15.sp.s(s), fontWeight = FontWeight.Bold)
-                    Text("اضغط لفتح الملاحة", color = secondaryText, fontSize = 11.sp.s(s))
+                    Text("Google Maps", color = primaryText, fontSize = 16.sp.s(s), fontWeight = FontWeight.Bold)
+                    Text("اضغط لفتح الملاحة", color = secondaryText, fontSize = 12.sp.s(s))
                 }
             }
             FilledTonalButton(
                 onClick = onOpenFullMaps,
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
             ) {
-                Text("فتح", fontSize = 12.sp.s(s))
+                Text("فتح", fontSize = 13.sp.s(s), fontWeight = FontWeight.Bold)
             }
         }
 
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f)
-                .padding(vertical = 6.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(Color(0xFF0A1926))
-                .clickable { onOpenFullMaps() }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val gridColor = accentColor.copy(alpha = 0.14f)
-                for (i in 1..5) {
-                    val x = size.width * (i / 6f)
-                    drawLine(gridColor, Offset(x, 0f), Offset(x, size.height), strokeWidth = 1.5f)
-                }
-                for (i in 1..3) {
-                    val y = size.height * (i / 4f)
-                    drawLine(gridColor, Offset(0f, y), Offset(size.width, y), strokeWidth = 1.5f)
-                }
-                val route = Path().apply {
-                    moveTo(size.width * 0.12f, size.height * 0.85f)
-                    cubicTo(
-                        size.width * 0.35f, size.height * 0.55f,
-                        size.width * 0.60f, size.height * 0.65f,
-                        size.width * 0.88f, size.height * 0.22f
-                    )
-                }
-                drawPath(route, color = accentColor, style = Stroke(width = 6f, cap = StrokeCap.Round))
-                drawCircle(color = Color(0xFF00E676), radius = 9f, center = Offset(size.width * 0.12f, size.height * 0.85f))
-                drawCircle(color = DiamondAccent, radius = 9f, center = Offset(size.width * 0.88f, size.height * 0.22f))
-            }
-            Text(
-                text = "اضغط لفتح الخرائط المباشرة",
-                color = secondaryText,
-                fontSize = 11.sp.s(s),
-                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 6.dp)
-            )
-        }
-
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text("Navigation", color = accentColor, fontSize = 11.sp.s(s), fontWeight = FontWeight.SemiBold)
-            Text("ODO: $odometerKm km", color = secondaryText, fontSize = 11.sp.s(s))
+            Text("Navigation", color = accentColor, fontSize = 12.sp.s(s), fontWeight = FontWeight.SemiBold)
+            Text("ODO: $odometerKm km", color = secondaryText, fontSize = 12.sp.s(s), fontWeight = FontWeight.Medium)
         }
     }
 }
@@ -1221,10 +1320,14 @@ fun XpanderPremiumDashboard(
     bluetoothEnabled: Boolean,
     volumePercent: Float,
     isMuted: Boolean,
+    musicWidgetId: Int,
+    appWidgetHost: AppWidgetHost,
+    appWidgetManager: AppWidgetManager,
     trackTitle: String,
     trackArtist: String,
     isPlayingMusic: Boolean,
     trackProgress: Float,
+    onAddMusicWidget: () -> Unit,
     onOpenWifiSettings: () -> Unit,
     onOpenBluetoothSettings: () -> Unit,
     onAdjustVolumeDelta: (Float) -> Unit,
@@ -1297,7 +1400,19 @@ fun XpanderPremiumDashboard(
         animationSpec = infiniteRepeatable(tween(900, easing = LinearEasing), RepeatMode.Restart),
         label = "zigzag"
     )
-    val speedColor = if (isOverspeed) Color(0xFFFF3B30) else accentColor
+    val roadOffset by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween((1600 / (1 + speed / 25f)).toInt().coerceIn(220, 1600), easing = LinearEasing), RepeatMode.Restart),
+        label = "road"
+    )
+    val flashAlpha by infiniteTransition.animateFloat(
+        initialValue = 1f,
+        targetValue = 0.2f,
+        animationSpec = infiniteRepeatable(tween(350, easing = LinearEasing), RepeatMode.Reverse),
+        label = "flash"
+    )
+    val speedColor = if (isOverspeed) Color(0xFFFF3B30).copy(alpha = flashAlpha) else accentColor
     val mediaPagerState = rememberPagerState(pageCount = { 2 })
 
     Box(
@@ -1374,12 +1489,12 @@ fun XpanderPremiumDashboard(
                         glassBorder = glassBorder,
                         odometerKm = odometerKm,
                         onOpenFullMaps = onOpenMaps,
-                        modifier = Modifier.weight(1.12f)
+                        modifier = Modifier.weight(0.75f)
                     )
 
                     Box(
                         modifier = Modifier
-                            .weight(0.88f)
+                            .weight(1.25f)
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(18.dp))
                             .background(glassBg)
@@ -1390,89 +1505,119 @@ fun XpanderPremiumDashboard(
                             modifier = Modifier.fillMaxSize()
                         ) { page ->
                             val isBtPage = page == 1
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .combinedClickable(
-                                        onClick = { if (isBtPage) onOpenPhone() else onOpenMusic() },
-                                        onLongClick = { if (isBtPage) onBindPhone() else onBindMusic() }
-                                    )
-                                    .padding(12.dp.s(s)),
-                                verticalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
+                            if (!isBtPage && musicWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
+                                val widgetInfo = remember(musicWidgetId) { appWidgetManager.getAppWidgetInfo(musicWidgetId) }
+                                if (widgetInfo != null) {
                                     Box(
                                         modifier = Modifier
-                                            .size(44.dp.s(s))
-                                            .background(
-                                                (if (isBtPage) Color(0xFF2196F3) else accentColor).copy(alpha = 0.22f),
-                                                RoundedCornerShape(10.dp)
-                                            ),
-                                        contentAlignment = Alignment.Center
+                                            .fillMaxSize()
+                                            .combinedClickable(
+                                                onClick = {},
+                                                onLongClick = onAddMusicWidget
+                                            )
                                     ) {
-                                        Icon(
-                                            if (isBtPage) Icons.Default.BluetoothAudio else Icons.Default.MusicNote,
-                                            contentDescription = null,
-                                            tint = if (isBtPage) Color(0xFF4FC3F7) else accentColor,
-                                            modifier = Modifier.size(26.dp.s(s))
+                                        AndroidView(
+                                            factory = { ctx ->
+                                                appWidgetHost.createView(ctx, musicWidgetId, widgetInfo).apply {
+                                                    setAppWidget(musicWidgetId, widgetInfo)
+                                                }
+                                            },
+                                            modifier = Modifier.fillMaxSize().padding(6.dp)
                                         )
                                     }
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            if (isBtPage) "BT Music" else trackTitle,
-                                            color = primaryText,
-                                            fontSize = 15.sp.s(s),
-                                            fontWeight = FontWeight.Bold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            if (isBtPage) "اسحب لفوق/تحت للتبديل • Hold to bind" else trackArtist,
-                                            color = secondaryText,
-                                            fontSize = 12.sp.s(s),
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
+                                } else {
+                                    Box(
+                                        modifier = Modifier.fillMaxSize().clickable { onAddMusicWidget() },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                            Icon(Icons.Default.AddCircleOutline, contentDescription = "Add Widget", tint = accentColor, modifier = Modifier.size(48.dp.s(s)))
+                                            Spacer(modifier = Modifier.height(6.dp))
+                                            Text("إضافة ويدجت الموسيقى (+)", color = primaryText, fontSize = 14.sp.s(s), fontWeight = FontWeight.Bold)
+                                        }
                                     }
                                 }
-
-                                ZigZagMusicProgress(
-                                    progress = trackProgress,
-                                    isPlaying = isPlayingMusic,
-                                    phase = zigZagPhase,
-                                    color = if (isBtPage) Color(0xFF4FC3F7) else accentColor,
-                                    trackColor = trackColor,
-                                    modifier = Modifier.fillMaxWidth().height(18.dp.s(s))
-                                )
-
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceEvenly,
-                                    verticalAlignment = Alignment.CenterVertically
+                            } else if (!isBtPage) {
+                                Box(
+                                    modifier = Modifier.fillMaxSize().clickable { onAddMusicWidget() },
+                                    contentAlignment = Alignment.Center
                                 ) {
-                                    IconButton(onClick = onPrevTrack, modifier = Modifier.size(50.dp.s(s))) {
-                                        Icon(Icons.Default.SkipPrevious, contentDescription = "Previous", tint = primaryText, modifier = Modifier.size(30.dp.s(s)))
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Icon(Icons.Default.AddCircleOutline, contentDescription = "Add Widget", tint = accentColor, modifier = Modifier.size(50.dp.s(s)))
+                                        Spacer(modifier = Modifier.height(6.dp))
+                                        Text("اضغط + لاختيار ويدجت برنامج", color = primaryText, fontSize = 14.sp.s(s), fontWeight = FontWeight.Bold)
+                                        Text("أو اسحب لفوق لـ BT Music", color = secondaryText, fontSize = 11.sp.s(s))
                                     }
-                                    Box(
-                                        modifier = Modifier
-                                            .size(50.dp.s(s))
-                                            .clip(CircleShape)
-                                            .background(if (isBtPage) Color(0xFF4FC3F7) else accentColor)
-                                            .clickable { onTogglePlayPause() },
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            if (isPlayingMusic) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                            contentDescription = "Play/Pause",
-                                            tint = Color.Black,
-                                            modifier = Modifier.size(30.dp.s(s))
+                                }
+                            } else {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .combinedClickable(
+                                            onClick = onOpenPhone,
+                                            onLongClick = onBindPhone
                                         )
+                                        .padding(12.dp.s(s)),
+                                    verticalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(44.dp.s(s))
+                                                .background(Color(0xFF2196F3).copy(alpha = 0.22f), RoundedCornerShape(10.dp)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                Icons.Default.BluetoothAudio,
+                                                contentDescription = null,
+                                                tint = Color(0xFF4FC3F7),
+                                                modifier = Modifier.size(26.dp.s(s))
+                                            )
+                                        }
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text("BT Music", color = primaryText, fontSize = 15.sp.s(s), fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text("اضغط طويل لربط البرنامج", color = secondaryText, fontSize = 12.sp.s(s), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
                                     }
-                                    IconButton(onClick = onNextTrack, modifier = Modifier.size(50.dp.s(s))) {
-                                        Icon(Icons.Default.SkipNext, contentDescription = "Next", tint = primaryText, modifier = Modifier.size(30.dp.s(s)))
+
+                                    ZigZagMusicProgress(
+                                        progress = trackProgress,
+                                        isPlaying = isPlayingMusic,
+                                        phase = zigZagPhase,
+                                        color = Color(0xFF4FC3F7),
+                                        trackColor = trackColor,
+                                        modifier = Modifier.fillMaxWidth().height(18.dp.s(s))
+                                    )
+
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceEvenly,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        IconButton(onClick = onPrevTrack, modifier = Modifier.size(50.dp.s(s))) {
+                                            Icon(Icons.Default.SkipPrevious, contentDescription = "Previous", tint = primaryText, modifier = Modifier.size(30.dp.s(s)))
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .size(50.dp.s(s))
+                                                .clip(CircleShape)
+                                                .background(Color(0xFF4FC3F7))
+                                                .clickable { onTogglePlayPause() },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                if (isPlayingMusic) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                                contentDescription = "Play/Pause",
+                                                tint = Color.Black,
+                                                modifier = Modifier.size(30.dp.s(s))
+                                            )
+                                        }
+                                        IconButton(onClick = onNextTrack, modifier = Modifier.size(50.dp.s(s))) {
+                                            Icon(Icons.Default.SkipNext, contentDescription = "Next", tint = primaryText, modifier = Modifier.size(30.dp.s(s)))
+                                        }
                                     }
                                 }
                             }
@@ -1499,7 +1644,7 @@ fun XpanderPremiumDashboard(
                         Box(
                             modifier = Modifier
                                 .background(glassBg, RoundedCornerShape(16.dp))
-                                .border(1.dp, glassBorder, RoundedCornerShape(16.dp))
+                                .border(1.dp, if (isOverspeed) Color(0xFFFF3B30).copy(alpha = flashAlpha) else glassBorder, RoundedCornerShape(16.dp))
                                 .padding(horizontal = 24.dp, vertical = 4.dp)
                         ) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -1519,6 +1664,48 @@ fun XpanderPremiumDashboard(
                             .padding(horizontal = 12.dp, vertical = 7.dp)
                     ) {
                         Text("Alert: $speedLimit km/h", color = if (isOverspeed) Color.White else primaryText, fontSize = 13.sp.s(s), fontWeight = FontWeight.SemiBold)
+                    }
+
+                    // الطريق المتحرك تحت العربية
+                    Canvas(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth(0.92f)
+                            .fillMaxHeight(0.38f)
+                            .offset(y = (-8).dp)
+                    ) {
+                        val w = size.width
+                        val h = size.height
+                        val topLeft = Offset(w * 0.30f, 0f)
+                        val topRight = Offset(w * 0.70f, 0f)
+                        val botLeft = Offset(w * 0.02f, h)
+                        val botRight = Offset(w * 0.98f, h)
+
+                        val roadPath = Path().apply {
+                            moveTo(topLeft.x, topLeft.y)
+                            lineTo(topRight.x, topRight.y)
+                            lineTo(botRight.x, botRight.y)
+                            lineTo(botLeft.x, botLeft.y)
+                            close()
+                        }
+                        drawPath(roadPath, color = if (isDark) Color(0x55122638) else Color(0x448EAEC4))
+
+                        val laneColor = accentColor.copy(alpha = if (speed > 0) 0.75f else 0.35f)
+                        drawLine(laneColor, topLeft, botLeft, strokeWidth = 5f)
+                        drawLine(laneColor, topRight, botRight, strokeWidth = 5f)
+
+                        val phase = if (speed > 0) roadOffset else 0f
+                        for (i in 0..4) {
+                            val t0 = ((i / 5f) + phase) % 1f
+                            val t1 = (t0 + 0.11f).coerceAtMost(1f)
+                            drawLine(
+                                color = if (isDark) Color(0xAAFFFFFF) else Color(0xAA0B2239),
+                                start = Offset(w * 0.5f, h * t0),
+                                end = Offset(w * 0.5f, h * t1),
+                                strokeWidth = 4f + t0 * 4f,
+                                cap = StrokeCap.Round
+                            )
+                        }
                     }
 
                     if (imageResId != 0) {
@@ -1661,6 +1848,7 @@ fun XpanderPremiumDashboard(
 
 @Composable
 fun FullSettingsDialog(
+    isDark: Boolean,
     currentSpeedLimit: Int,
     currentOdometer: Int,
     currentLastOilKm: Int,
@@ -1668,6 +1856,7 @@ fun FullSettingsDialog(
     currentIntervalKm: Int,
     currentMonths: Int,
     onBindTarget: (PickerTarget) -> Unit,
+    onPickMusicWidget: () -> Unit,
     onOpenDefaultLauncherSettings: () -> Unit,
     onDismiss: () -> Unit,
     onSave: (speedLimit: Int, odometer: Int, lastOilKm: Int, lastOilDateMs: Long, intervalKm: Int, months: Int) -> Unit,
@@ -1675,6 +1864,22 @@ fun FullSettingsDialog(
 ) {
     val s = rememberUiScale()
     val dateFmt = remember { SimpleDateFormat("yyyy-MM-dd", Locale.ENGLISH) }
+
+    val dialogBg = if (isDark) Color(0xFF101B27) else Color(0xFFF6FAFD)
+    val dialogBorder = if (isDark) Color(0x665CF2FF) else Color(0x660077B6)
+    val primaryText = if (isDark) Color.White else Color(0xFF0B2239)
+    val secondaryText = if (isDark) Color(0xFFB3E5FC) else Color(0xFF315270)
+    val accentColor = if (isDark) DiamondAccent else Color(0xFF0077B6)
+
+    val fieldColors = OutlinedTextFieldDefaults.colors(
+        focusedTextColor = primaryText,
+        unfocusedTextColor = primaryText,
+        focusedLabelColor = accentColor,
+        unfocusedLabelColor = secondaryText,
+        focusedBorderColor = accentColor,
+        unfocusedBorderColor = secondaryText.copy(alpha = 0.6f),
+        cursorColor = accentColor
+    )
 
     var speedLimit by remember { mutableFloatStateOf(currentSpeedLimit.toFloat()) }
     var odoInput by remember { mutableStateOf(currentOdometer.toString()) }
@@ -1689,53 +1894,53 @@ fun FullSettingsDialog(
                 .fillMaxWidth(0.84f)
                 .fillMaxHeight(0.90f)
                 .clip(RoundedCornerShape(22.dp))
-                .background(Color(0xFF141D28))
-                .border(1.dp, Color(0x555CF2FF), RoundedCornerShape(22.dp))
+                .background(dialogBg)
+                .border(1.5.dp, dialogBorder, RoundedCornerShape(22.dp))
                 .padding(20.dp.s(s))
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Text("إعدادات الشاشة وربط الأزرار", color = Color.White, fontSize = 20.sp.s(s), fontWeight = FontWeight.Bold)
-            Text("Speed Limit Alert: ${speedLimit.toInt()} km/h", color = DiamondAccent, fontSize = 15.sp.s(s), fontWeight = FontWeight.Bold)
+            Text("إعدادات الشاشة وربط الأزرار", color = primaryText, fontSize = 20.sp.s(s), fontWeight = FontWeight.Bold)
+            Text("Speed Limit Alert: ${speedLimit.toInt()} km/h", color = accentColor, fontSize = 15.sp.s(s), fontWeight = FontWeight.Bold)
             Slider(value = speedLimit, onValueChange = { speedLimit = it }, valueRange = 40f..180f)
 
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(value = odoInput, onValueChange = { odoInput = it.filter { c -> c.isDigit() } }, label = { Text("العداد الحالي كم") }, singleLine = true, modifier = Modifier.weight(1f))
-                OutlinedTextField(value = intervalInput, onValueChange = { intervalInput = it.filter { c -> c.isDigit() } }, label = { Text("صلاحية الزيت كم") }, singleLine = true, modifier = Modifier.weight(1f))
-                OutlinedTextField(value = monthsInput, onValueChange = { monthsInput = it.filter { c -> c.isDigit() } }, label = { Text("الشهور") }, singleLine = true, modifier = Modifier.weight(1f))
+                OutlinedTextField(value = odoInput, onValueChange = { odoInput = it.filter { c -> c.isDigit() } }, label = { Text("العداد الحالي كم") }, colors = fieldColors, singleLine = true, modifier = Modifier.weight(1f))
+                OutlinedTextField(value = intervalInput, onValueChange = { intervalInput = it.filter { c -> c.isDigit() } }, label = { Text("صلاحية الزيت كم") }, colors = fieldColors, singleLine = true, modifier = Modifier.weight(1f))
+                OutlinedTextField(value = monthsInput, onValueChange = { monthsInput = it.filter { c -> c.isDigit() } }, label = { Text("الشهور") }, colors = fieldColors, singleLine = true, modifier = Modifier.weight(1f))
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(value = lastOilKmInput, onValueChange = { lastOilKmInput = it.filter { c -> c.isDigit() } }, label = { Text("آخر غيار زيت (كم)") }, singleLine = true, modifier = Modifier.weight(1f))
-                OutlinedTextField(value = lastOilDateInput, onValueChange = { lastOilDateInput = it }, label = { Text("تاريخ آخر غيار (yyyy-MM-dd)") }, singleLine = true, modifier = Modifier.weight(1f))
+                OutlinedTextField(value = lastOilKmInput, onValueChange = { lastOilKmInput = it.filter { c -> c.isDigit() } }, label = { Text("آخر غيار زيت (كم)") }, colors = fieldColors, singleLine = true, modifier = Modifier.weight(1f))
+                OutlinedTextField(value = lastOilDateInput, onValueChange = { lastOilDateInput = it }, label = { Text("تاريخ آخر غيار (yyyy-MM-dd)") }, colors = fieldColors, singleLine = true, modifier = Modifier.weight(1f))
             }
 
-            Text("ربط الأزرار بالبرامج الأصلية في الشاشة:", color = Color(0xFFB3E5FC), fontSize = 14.sp.s(s), fontWeight = FontWeight.SemiBold)
+            Text("ربط الأزرار بالبرامج الأصلية في الشاشة:", color = secondaryText, fontSize = 14.sp.s(s), fontWeight = FontWeight.SemiBold)
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = { onBindTarget(PickerTarget.PHONE) }, modifier = Modifier.weight(1f)) {
-                    Text("ربط البلوتوث", fontSize = 13.sp.s(s))
+                    Text("ربط البلوتوث", color = primaryText, fontSize = 13.sp.s(s))
                 }
-                OutlinedButton(onClick = { onBindTarget(PickerTarget.MUSIC) }, modifier = Modifier.weight(1f)) {
-                    Text("ربط الموسيقى", fontSize = 13.sp.s(s))
+                OutlinedButton(onClick = onPickMusicWidget, modifier = Modifier.weight(1f)) {
+                    Text("اختيار ويدجت الموسيقى", color = primaryText, fontSize = 13.sp.s(s))
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = { onBindTarget(PickerTarget.MAPS) }, modifier = Modifier.weight(1f)) {
-                    Text("ربط الخرائط", fontSize = 13.sp.s(s))
+                    Text("ربط الخرائط", color = primaryText, fontSize = 13.sp.s(s))
                 }
                 OutlinedButton(onClick = { onBindTarget(PickerTarget.ANDROID_AUTO) }, modifier = Modifier.weight(1f)) {
-                    Text("ربط Android Auto", fontSize = 13.sp.s(s))
+                    Text("ربط Android Auto", color = primaryText, fontSize = 13.sp.s(s))
                 }
             }
 
             OutlinedButton(onClick = onOpenDefaultLauncherSettings, modifier = Modifier.fillMaxWidth()) {
-                Text("تعيين كـ Launcher افتراضي", fontSize = 14.sp.s(s))
+                Text("تعيين كـ Launcher افتراضي", color = primaryText, fontSize = 14.sp.s(s))
             }
 
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                TextButton(onClick = { onResetOil(intervalInput.toIntOrNull() ?: currentIntervalKm, monthsInput.toIntOrNull() ?: currentMonths) }) { Text("تم غيار الزيت") }
-                TextButton(onClick = onDismiss) { Text("إلغاء") }
+                TextButton(onClick = { onResetOil(intervalInput.toIntOrNull() ?: currentIntervalKm, monthsInput.toIntOrNull() ?: currentMonths) }) { Text("تم غيار الزيت", color = accentColor) }
+                TextButton(onClick = onDismiss) { Text("إلغاء", color = secondaryText) }
                 Button(onClick = {
                     val parsedDateMs = try {
                         dateFmt.parse(lastOilDateInput.trim())?.time ?: currentLastOilDateMs
