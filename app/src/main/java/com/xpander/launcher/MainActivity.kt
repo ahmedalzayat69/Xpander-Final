@@ -108,6 +108,7 @@ enum class PickerTarget(val prefKey: String, val title: String) {
 data class AppInfo(
     val label: String,
     val packageName: String,
+    val className: String = "",
     val iconBitmap: androidx.compose.ui.graphics.ImageBitmap?
 )
 
@@ -510,27 +511,28 @@ class MainActivity : ComponentActivity() {
                     title = pickerTarget.title,
                     onDismiss = { showAppsDialog = false },
                     onAppSelected = { app ->
+                        val savedId = if (app.className.isNotBlank()) "${app.packageName}/${app.className}" else app.packageName
                         when (pickerTarget) {
                             PickerTarget.MAPS -> {
-                                mapsPkg = app.packageName
-                                prefs.edit().putString(PickerTarget.MAPS.prefKey, app.packageName).apply()
+                                mapsPkg = savedId
+                                prefs.edit().putString(PickerTarget.MAPS.prefKey, savedId).apply()
                             }
                             PickerTarget.PHONE -> {
-                                phonePkg = app.packageName
-                                prefs.edit().putString(PickerTarget.PHONE.prefKey, app.packageName).apply()
+                                phonePkg = savedId
+                                prefs.edit().putString(PickerTarget.PHONE.prefKey, savedId).apply()
                             }
                             PickerTarget.MUSIC -> {
-                                musicPkg = app.packageName
-                                prefs.edit().putString(PickerTarget.MUSIC.prefKey, app.packageName).apply()
+                                musicPkg = savedId
+                                prefs.edit().putString(PickerTarget.MUSIC.prefKey, savedId).apply()
                             }
                             PickerTarget.ANDROID_AUTO -> {
-                                androidAutoPkg = app.packageName
-                                prefs.edit().putString(PickerTarget.ANDROID_AUTO.prefKey, app.packageName).apply()
+                                androidAutoPkg = savedId
+                                prefs.edit().putString(PickerTarget.ANDROID_AUTO.prefKey, savedId).apply()
                             }
                             PickerTarget.NONE -> Unit
                         }
                         showAppsDialog = false
-                        launchAppSafely(this@MainActivity, app.packageName)
+                        launchAppSafely(this@MainActivity, savedId)
                     }
                 )
             }
@@ -820,15 +822,19 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private fun launchAppSafely(context: Context, packageName: String): Boolean {
+private fun launchAppSafely(context: Context, savedValue: String): Boolean {
     return try {
-        val pm = context.packageManager
-        val intent = pm.getLaunchIntentForPackage(packageName)
-            ?: Intent(Intent.ACTION_MAIN).apply {
-                addCategory(Intent.CATEGORY_LAUNCHER)
-                setPackage(packageName)
+        val intent = if (savedValue.contains("/")) {
+            val parts = savedValue.split("/")
+            Intent(Intent.ACTION_MAIN).apply {
+                component = ComponentName(parts[0], parts[1])
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        } else {
+            context.packageManager.getLaunchIntentForPackage(savedValue)?.apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            } ?: return false
+        }
         context.startActivity(intent)
         true
     } catch (_: Exception) {
@@ -1061,9 +1067,11 @@ fun AppsDrawerDialog(
             val list = try { pm.queryIntentActivities(intent, PackageManager.MATCH_ALL) } catch (_: Exception) { emptyList() }
             for (info in list) {
                 val pkg = info.activityInfo.packageName
-                if (resolvedMap.containsKey(pkg)) continue
+                val cls = info.activityInfo.name
+                val key = "$pkg/$cls"
+                if (resolvedMap.containsKey(key)) continue
                 val bmp = try { info.loadIcon(pm).toBitmap(width = 128, height = 128).asImageBitmap() } catch (_: Exception) { null }
-                resolvedMap[pkg] = AppInfo(info.loadLabel(pm).toString(), pkg, bmp)
+                resolvedMap[key] = AppInfo(info.loadLabel(pm).toString(), pkg, cls, bmp)
             }
         }
 
@@ -1072,12 +1080,12 @@ fun AppsDrawerDialog(
             val keywords = listOf("btmusic", "bt_music", "bt music", "bluetooth", "music", "a2dp")
             for (appInfo in pm.getInstalledApplications(PackageManager.MATCH_ALL)) {
                 val pkg = appInfo.packageName
-                if (resolvedMap.containsKey(pkg)) continue
+                if (resolvedMap.keys.any { it.startsWith("$pkg/") || it == pkg }) continue
                 val label = pm.getApplicationLabel(appInfo).toString()
                 val lower = (label + " " + pkg).lowercase()
                 if (keywords.any { lower.contains(it) } && pm.getLaunchIntentForPackage(pkg) != null) {
                     val bmp = try { appInfo.loadIcon(pm).toBitmap(width = 128, height = 128).asImageBitmap() } catch (_: Exception) { null }
-                    resolvedMap[pkg] = AppInfo(label, pkg, bmp)
+                    resolvedMap[pkg] = AppInfo(label, pkg, "", bmp)
                 }
             }
         } catch (_: Exception) { }
@@ -1115,7 +1123,7 @@ fun AppsDrawerDialog(
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
                 modifier = Modifier.weight(1f)
             ) {
-                items(apps, key = { it.packageName }) { app ->
+                items(apps, key = { "${it.packageName}/${it.className}" }) { app ->
                     Column(
                         modifier = Modifier
                             .clip(RoundedCornerShape(16.dp))
@@ -1758,25 +1766,48 @@ fun XpanderPremiumDashboard(
                     Column(
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
-                            .width(230.dp.s(s))
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(glassBg)
-                            .border(1.dp, glassBorder, RoundedCornerShape(16.dp))
-                            .clickable { onOpenSettings() }
-                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                            .width(230.dp.s(s)),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text("OIL SERVICE", color = accentColor, fontSize = 11.sp.s(s), fontWeight = FontWeight.Bold)
-                            Text("${(remainingOilPercent * 100).toInt()}%", color = primaryText, fontSize = 11.sp.s(s), fontWeight = FontWeight.Bold)
+                        // خانة عداد المسافة التلقائي (GPS) فوق كارت الزيت
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(glassBg)
+                                .border(1.dp, glassBorder, RoundedCornerShape(12.dp))
+                                .clickable { onOpenSettings() }
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("ODO", color = accentColor, fontSize = 11.sp.s(s), fontWeight = FontWeight.Bold)
+                            Text("$odometerKm km", color = primaryText, fontSize = 14.sp.s(s), fontWeight = FontWeight.ExtraBold)
                         }
-                        Text("باقي: $remainingOilKm كم | $remainingMonths شهور", color = primaryText, fontSize = 13.sp.s(s), fontWeight = FontWeight.Bold)
-                        Spacer(modifier = Modifier.height(4.dp))
-                        LinearProgressIndicator(
-                            progress = { remainingOilPercent },
-                            modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(4.dp)),
-                            color = if (remainingOilPercent < 0.2f) Color(0xFFFF3B30) else accentColor,
-                            trackColor = trackColor
-                        )
+
+                        // كارت OIL SERVICE كما هو بدون أي تغيير
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(glassBg)
+                                .border(1.dp, glassBorder, RoundedCornerShape(16.dp))
+                                .clickable { onOpenSettings() }
+                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                        ) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("OIL SERVICE", color = accentColor, fontSize = 11.sp.s(s), fontWeight = FontWeight.Bold)
+                                Text("${(remainingOilPercent * 100).toInt()}%", color = primaryText, fontSize = 11.sp.s(s), fontWeight = FontWeight.Bold)
+                            }
+                            Text("باقي: $remainingOilKm كم | $remainingMonths شهور", color = primaryText, fontSize = 13.sp.s(s), fontWeight = FontWeight.Bold)
+                            Spacer(modifier = Modifier.height(4.dp))
+                            LinearProgressIndicator(
+                                progress = { remainingOilPercent },
+                                modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(4.dp)),
+                                color = if (remainingOilPercent < 0.2f) Color(0xFFFF3B30) else accentColor,
+                                trackColor = trackColor
+                            )
+                        }
                     }
                 }
             }
